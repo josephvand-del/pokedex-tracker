@@ -1,11 +1,17 @@
-/* Pokedex Tracker v2 — Dex-style TCG tracker.
+/* Pokedex Tracker v3 — Dex-style TCG tracker.
    Data: PokeAPI (species) + TCGdex (cards/prices), both free, no keys.
    Collection seeds from data/collection.json (Joseph's sheet import) and
-   lives in localStorage after that. v2 adds: per-finish collecting
+   lives in localStorage after that. v2 added: per-finish collecting
    (holo / reverse holo / pokeball pattern / ...), a card scanner
    (Tesseract OCR + manual name search), variant detail pages that show
    only that variant's cards, variant images (card or form sprite),
-   and honest "no price data" states. */
+   and honest "no price data" states. v3 adds: the All/Owned/Need filter
+   scopes to the current drawer tab (it used to jump to the full Pokedex),
+   Mega and Gigantamax are separate tabs, variant detail shows ALL cards
+   for the variant (base-name search + client-side narrowing), reverse
+   holo is surfaced inline on the species card grid with a price and a
+   collect toggle, and finishes without a market price fall back to
+   mid/low price or show price-less so none is hidden. */
 'use strict';
 
 var TCG = 'https://api.tcgdex.net/v2/en';
@@ -15,7 +21,7 @@ var LS_CACHE = 'pokedex-tracker-cards-v1';
 var LS_THEME = 'pokedex-tracker-theme';
 var CARD_CACHE_TTL = 24 * 3600 * 1000;
 var CARD_CACHE_MAX = 600;
-var APP_VERSION = 2;
+var APP_VERSION = 3;
 
 var SPECIES = [];
 var NEEDS_REVIEW = [];
@@ -49,7 +55,12 @@ function finishLabel(k) {
 /* Every finish TCGdex lists for a card, with its own price.
    TCGplayer keys are the finishes (USD market price); Cardmarket gives
    avg (normal) and avg-holo (holo) in EUR. Cards with no TCGplayer
-   finishes but a Cardmarket avg get a Cardmarket finish instead. */
+   finishes but a Cardmarket avg get a Cardmarket finish instead.
+   A finish with no market price falls back to mid, then low price, so it
+   is still listed with a price instead of being hidden; and a finish the
+   card actually has (its `variants` object: normal / holo / reverse /
+   firstEdition) is listed even when TCGdex has no price for it at all,
+   with no price shown — so reverse holo is never silently missing. */
 function finishesFromDetail(d) {
   var p = (d && d.pricing) || {};
   var tcp = p.tcgplayer || {};
@@ -57,12 +68,30 @@ function finishesFromDetail(d) {
   var list = [];
   Object.keys(tcp).forEach(function (k) {
     var v = tcp[k];
-    if (v && typeof v === 'object' && v.marketPrice != null) {
+    if (v && typeof v === 'object') {
+      var price = v.marketPrice != null ? v.marketPrice
+        : v.midPrice != null ? v.midPrice
+        : v.lowPrice != null ? v.lowPrice : null;
+      if (price == null) return;
       var eur = null;
       if (k === 'normal' && cm.avg != null) eur = cm.avg;
       if (k === 'holofoil' && cm['avg-holo'] != null) eur = cm['avg-holo'];
-      list.push({ key: k, label: finishLabel(k), usd: v.marketPrice, eur: eur });
+      list.push({ key: k, label: finishLabel(k), usd: price, eur: eur });
     }
+  });
+  // Finishes the card has but TCGdex prices none of: list them price-less
+  // so they still show (and can be collected) instead of vanishing.
+  var variants = (d && d.variants) || {};
+  var variantKeys = [];
+  if (variants.normal) variantKeys.push('normal');
+  if (variants.holo) variantKeys.push('holofoil');
+  if (variants.reverse) variantKeys.push('reverse-holofoil');
+  variantKeys.forEach(function (k) {
+    if (list.some(function (f) { return f.key === k; })) return;
+    var eur = null;
+    if (k === 'normal' && cm.avg != null) eur = cm.avg;
+    if (k === 'holofoil' && cm['avg-holo'] != null) eur = cm['avg-holo'];
+    list.push({ key: k, label: finishLabel(k), usd: null, eur: eur });
   });
   if (!list.length && (cm.avg != null || cm['avg-holo'] != null)) {
     if (cm.avg != null) list.push({ key: 'cardmarket', label: 'Cardmarket avg', usd: null, eur: cm.avg });
@@ -288,6 +317,9 @@ function collectionValue() {
    both use the same Aegislash card), so the form sprite wins there. */
 function variantImage(e) {
   if (!e) return null;
+  // Unown: the letter sprite IS the identifier (a card thumbnail hides the
+  // letter), so the form sprite wins over the card image for Unown rows.
+  if (e.pokemon === 'Unown' && e.form_sprite_url) return { src: e.form_sprite_url, kind: 'form' };
   var shared = e.card_id && e.pokemon && (cardIdUseCount[e.pokemon + '|' + e.card_id] || 0) > 1;
   if (e.form_sprite_url && (!e.image_url || shared)) return { src: e.form_sprite_url, kind: 'form' };
   if (e.image_url) return { src: e.image_url, kind: 'card' };
@@ -307,6 +339,16 @@ function entryPriceHtml(e) {
 }
 
 /* ---------- progress + drawer ---------- */
+/* The All/Owned/Need filter. It scopes to whatever view is showing — the
+   Pokedex, a drawer tracker, or the Needs list — and never navigates away.
+   Entering a view from the drawer resets it to All so the chips match the
+   list shown. */
+function setFilter(f) {
+  filter = f;
+  document.querySelectorAll('#filterRow .chip').forEach(function (c) {
+    c.classList.toggle('active', c.getAttribute('data-filter') === f);
+  });
+}
 function updateProgress() {
   var owned = 0, need = 0;
   state.entries.forEach(function (e) { if (e.owned) owned++; else need++; });
@@ -322,7 +364,8 @@ function updateProgress() {
 var TRACKERS = [
   { key: 'regional-forms', label: 'Regional Forms', tab: 'Regional Forms' },
   { key: 'other-formes', label: 'Other Formes', tab: 'Other Formes' },
-  { key: 'mega-gmax', label: 'Mega / Gigantamax', tab: 'Mega / Gigantamax' },
+  { key: 'mega', label: 'Mega', tab: 'Mega' },
+  { key: 'gmax', label: 'Gigantamax', tab: 'Gigantamax' },
   { key: 'radiant-shiny', label: 'Radiant / Shiny', tab: 'Radiant Shiny' },
   { key: 'dark', label: 'Dark', tab: 'Dark' },
   { key: 'fossil', label: 'Fossil', tab: 'fossil' },
@@ -379,6 +422,7 @@ function renderDrawer() {
       var v = btn.getAttribute('data-view');
       closeDrawer();
       if (v === 'scan') { openScanner(); return; }
+      setFilter('all');
       if (v === 'home') currentView = { kind: 'home' };
       else if (v === 'needs') currentView = { kind: 'needs' };
       else if (v === 'review') currentView = { kind: 'review' };
@@ -494,27 +538,37 @@ function bindRowClicks(view) {
   });
 }
 
+function applyFilter(list) {
+  if (filter === 'owned') return list.filter(function (e) { return e.owned; });
+  if (filter === 'need') return list.filter(function (e) { return !e.owned; });
+  return list;
+}
+
 function renderTracker(view, key) {
   var t = null;
   TRACKERS.forEach(function (x) { if (x.key === key) t = x; });
   if (!t) { renderHome(view); return; }
-  var list = trackerEntries(key);
-  var owned = list.filter(function (e) { return e.owned; }).length;
+  var full = trackerEntries(key);
+  var list = applyFilter(full);
+  var owned = full.filter(function (e) { return e.owned; }).length;
   var html = '<h2 class="view-title">' + esc(t.label) + '</h2>' +
-    '<p class="view-sub">' + owned + ' of ' + list.length + ' owned. Tap a row to see that variant’s cards.</p>';
+    '<p class="view-sub">' + owned + ' of ' + full.length + ' owned' +
+    (filter !== 'all' ? ' · showing ' + (filter === 'owned' ? 'owned' : 'need') + ' only (' + list.length + ')' : '') +
+    '. Tap a row to see that variant’s cards.</p>';
   if (!list.length) {
-    html += '<p class="empty-note">No entries in this tracker yet.</p>';
+    html += '<p class="empty-note">' + (full.length ? 'Nothing here matches the ' + filter + ' filter — tap All to see the whole list.' : 'No entries in this tracker yet.') + '</p>';
   } else {
     html += '<div class="row-list">' + list.map(trackerRowHtml).join('') + '</div>';
   }
   view.innerHTML = html;
-  $('#resultCount').textContent = list.length + ' entries';
+  $('#resultCount').textContent = list.length + ' of ' + full.length + ' entries';
   bindToggles(view);
   bindRowClicks(view);
 }
 
 function renderNeeds(view) {
-  var list = state.entries.filter(function (e) { return !e.owned; });
+  var all = state.entries.filter(function (e) { return !e.owned; });
+  var list = applyFilter(all);
   // cheapest first; unpriced last
   list.sort(function (a, b) {
     var pa = a.price_usd == null ? (a.price_eur == null ? Infinity : a.price_eur * 1.1) : a.price_usd;
@@ -524,7 +578,7 @@ function renderNeeds(view) {
   var html = '<h2 class="view-title">Needs list</h2>' +
     '<p class="view-sub">' + list.length + ' cards to find, cheapest first. Prices are TCGplayer market (USD) or Cardmarket (EUR).</p>';
   if (!list.length) {
-    html += '<p class="empty-note">Nothing left to find — collection complete!</p>';
+    html += '<p class="empty-note">' + (filter === 'owned' ? 'The Needs list only shows cards you still need — tap All to see everything.' : 'Nothing left to find — collection complete!') + '</p>';
   } else {
     html += '<div class="row-list">' + list.map(function (e) {
       var h = trackerRowHtml(e);
@@ -576,13 +630,17 @@ function tcgCardDetail(id) {
 }
 /* Card image URL. TCGdex gives d.image as a base URL; for a few cards it is
    null — the Shining Fates Shiny Vault subset (swsh4.5sv) has its images
-   under the swsh4.5 asset folder instead. */
+   under the swsh4.5 asset folder instead, and the Crown Zenith Galarian
+   Gallery subset (swsh12.5gg) has its images under swsh12.5. */
 function cardImageUrl(d) {
   if (!d) return null;
   if (d.image) return d.image + '/high.webp';
   var parts = String(d.id || '').split('-');
   if (parts.length >= 2 && parts[0] === 'swsh4.5sv') {
     return 'https://assets.tcgdex.net/en/swsh/swsh4.5/' + parts.slice(1).join('-') + '/high.webp';
+  }
+  if (parts.length >= 2 && parts[0] === 'swsh12.5gg') {
+    return 'https://assets.tcgdex.net/en/swsh/swsh12.5/' + parts.slice(1).join('-') + '/high.webp';
   }
   return null;
 }
@@ -610,75 +668,114 @@ function fetchSpeciesCards(species) {
 }
 
 /* ---------- variant detail ---------- */
-/* The TCGdex search name for a variant: its tracked card name when there is
-   one (hyphens normalised, ' Shiny' stripped — Shiny Vault cards are named
-   without 'Shiny'), else region + Pokemon, else a form-specific name, else
-   the base Pokemon name. */
-function variantSearchName(e) {
-  var name = e.tcg_card || null;
-  if (name) {
-    name = name.replace(/-EX\b/g, ' EX').replace(/-GX\b/g, ' GX');
-    if (/ Shiny$/.test(name)) name = name.replace(/ Shiny$/, '');
-    return name;
-  }
-  if (e.region && e.pokemon) return e.region + ' ' + e.pokemon;
-  if (e.variant && e.pokemon) {
-    var v = e.variant.replace(/\s*\(TCG\)\s*$/, '');
-    if (/^(Ice|Shadow) Rider$/i.test(v)) return v + ' ' + e.pokemon;
-    if (/^Radiant/i.test(v)) return 'Radiant ' + e.pokemon;
-    if (/^Dark/i.test(v)) return 'Dark ' + e.pokemon;
-    return e.pokemon;
-  }
-  return e.pokemon;
+/* The base Pokemon name for a variant entry: the region prefix and any
+   parenthetical form note stripped, e.g. 'Calyrex (ice Rider)' -> 'Calyrex',
+   'Darmanitan (galarian)' -> 'Darmanitan'. TCGdex name search is a
+   substring match, so searching the base name returns every form's cards
+   (Mega / M / Primal / VMAX / regional / forme-named), and the narrowing
+   below picks the variant's own. */
+function basePokemonName(e) {
+  var p = String((e && e.pokemon) || '').trim();
+  p = p.replace(/^(Galarian|Hisuian|Alolan|Paldean)\s+/i, '');
+  p = p.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+  return p;
 }
-/* Does a fetched card belong to this variant? The card must be for the same
-   dex (when known) and its name must contain the variant's base name; when
-   the search name carries a specific print (VMAX / VSTAR / ex / GX), the
-   card must carry it too — a Gigantamax entry shows VMAX cards only. */
-function variantCardMatches(d, e, searchName) {
-  if (!d) return false;
-  if (e.dex && (d.dexId || []).indexOf(e.dex) === -1) return false;
-  var name = d.name.toLowerCase();
-  var core = String(searchName || '').toLowerCase();
-  var base = core.replace(/\s+(vmax|vstar|v|ex|gx|lv\.x|break)\s*$/, '');
-  if (!base || name.indexOf(base) === -1) return false;
-  var m = core.match(/\s+(vmax|vstar|ex|gx)\s*$/);
-  if (m && name.indexOf(m[1]) === -1) return false;
+function formPrefix(e) {
+  // The word that must precede the Pokemon name for rider / regional
+  // Gigantamax cards: 'Ice Rider', 'Shadow Rider', 'Galarian', or ''.
+  if (e && e.region) return String(e.region).split(' ')[0];
+  var m = /\(([^)]+)\)/.exec(String((e && e.pokemon) || ''));
+  if (m) {
+    var w = m[1].trim();
+    if (/^(ice|shadow) rider$/i.test(w)) return w;
+    if (/^galarian$/i.test(w)) return 'Galarian';
+  }
+  return '';
+}
+/* Does a card name belong to this variant? The name must contain the base
+   Pokemon name, and then the variant's own marker:
+   - regional: the region word ('Galarian', 'Hisuian', ...)
+   - Mega: 'Mega <name>' or 'M <name>' (old M-EX prints) or 'Primal <name>'
+   - Gigantamax: '<name> VMAX' (with the rider/region prefix when the entry
+     has one, so Ice and Shadow Rider Calyrex stay separate)
+   - Radiant / Dark: 'Radiant <name>' / 'Dark <name>'
+   - other formes: the forme word when the card is named for a forme
+     ('Deoxys Defense Forme'), otherwise any card for the Pokemon. */
+function variantNameMatches(cardName, e) {
+  var name = String(cardName || '').toLowerCase();
+  var poke = basePokemonName(e).toLowerCase();
+  if (!poke || name.indexOf(poke) === -1) return false;
+  if (e.region) {
+    var r = String(e.region).toLowerCase().split(' ')[0];
+    return name.indexOf(r) !== -1;
+  }
+  var v = String(e.variant || '');
+  if (v === 'Mega') {
+    return name.indexOf('mega ' + poke) !== -1 ||
+      new RegExp('\\bm ' + poke.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(name) ||
+      name.indexOf('primal ' + poke) !== -1;
+  }
+  if (v === 'Gigantamax') {
+    var pre = formPrefix(e).toLowerCase();
+    if (pre && name.indexOf(pre) === -1) return false;
+    return name.indexOf(poke + ' vmax') !== -1;
+  }
+  if (/^Radiant/i.test(v)) return name.indexOf('radiant ' + poke) !== -1;
+  if (/^Dark/i.test(v)) return name.indexOf('dark ' + poke) !== -1;
+  var fm = /^(.*?)\s+Forme$/i.exec(v);
+  if (fm) {
+    var fw = fm[1].trim().toLowerCase();
+    // A card named for a different forme is not this variant's card;
+    // a card with no forme in its name is a valid representative.
+    var other = name.match(/([a-z\-]+)\s+forme\b/);
+    if (other && other[1] !== fw) return false;
+    return true;
+  }
   return true;
 }
+/* All cards that could be collected for a variant. Searches the base
+   Pokemon name (substring match, so every form's cards come back),
+   pre-filters the stubs by the variant's name marker so only the
+   variant's cards get a detail fetch, then keeps the ones for this dex.
+   If the narrow set is empty (the forme has no card named after it —
+   e.g. Dialga Altered Forme), it falls back to every card for the
+   Pokemon, so the detail still shows something collectible. */
 function fetchVariantCards(e) {
-  var name = variantSearchName(e);
-  function load(searchName) {
-    return fetchCardsByName(searchName).then(function (list) {
-      var out = [];
-      var batches = [];
-      for (var i = 0; i < list.length; i += 12) batches.push(list.slice(i, i + 12));
-      var chain = Promise.resolve();
-      batches.forEach(function (batch) {
-        chain = chain.then(function () {
-          return Promise.all(batch.map(function (c) { return tcgCardDetail(c.id).catch(function () { return null; }); }))
-            .then(function (details) {
-              details.forEach(function (d) {
-                if (variantCardMatches(d, e, searchName)) out.push(d);
-              });
+  var base = basePokemonName(e);
+  function sortCards(out) {
+    out.sort(function (a, b) {
+      var sa = (a.set && a.set.name) || '', sb = (b.set && b.set.name) || '';
+      return sa < sb ? -1 : sa > sb ? 1 : String(a.localId).localeCompare(String(b.localId));
+    });
+    return out;
+  }
+  function detailsFor(stubs) {
+    var out = [];
+    var batches = [];
+    for (var i = 0; i < stubs.length; i += 12) batches.push(stubs.slice(i, i + 12));
+    var chain = Promise.resolve();
+    batches.forEach(function (batch) {
+      chain = chain.then(function () {
+        return Promise.all(batch.map(function (c) { return tcgCardDetail(c.id).catch(function () { return null; }); }))
+          .then(function (details) {
+            details.forEach(function (d) {
+              if (d && (!e.dex || (d.dexId || []).indexOf(e.dex) !== -1)) out.push(d);
             });
-        });
-      });
-      return chain.then(function () {
-        out.sort(function (a, b) {
-          var sa = (a.set && a.set.name) || '', sb = (b.set && b.set.name) || '';
-          return sa < sb ? -1 : sa > sb ? 1 : String(a.localId).localeCompare(String(b.localId));
-        });
-        return out;
+          });
       });
     });
+    return chain.then(function () { return out; });
   }
-  return load(name).then(function (cards) {
-    if (cards.length) return { cards: cards, fellBack: false };
-    if (name !== e.pokemon) {
-      return load(e.pokemon).then(function (cards2) { return { cards: cards2, fellBack: true }; });
-    }
-    return { cards: [], fellBack: false };
+  return fetchCardsByName(base).then(function (list) {
+    var narrow = list.filter(function (c) { return variantNameMatches(c.name, e); });
+    return detailsFor(narrow).then(function (cards) {
+      if (cards.length) return { cards: sortCards(cards), fellBack: false };
+      // No form-specific cards: show every card for this Pokemon.
+      var rest = list.filter(function (c) { return narrow.indexOf(c) === -1; });
+      return detailsFor(rest).then(function (all) {
+        return { cards: sortCards(all), fellBack: true };
+      });
+    });
   });
 }
 function openVariantDetail(entryId) {
@@ -727,7 +824,10 @@ function openVariantDetail(entryId) {
   });
 }
 
-/* ---------- card grid (shared by species + variant detail) ---------- */
+/* ---------- card grid (shared by species + variant detail) ----------
+   Every finish is shown inline under its card, with its price and a
+   collect toggle — reverse holo is visible here, not hidden behind a
+   tap. Tapping anywhere else on the card opens the finish picker. */
 function cardGridHtml(cards, dex) {
   var h = '<div class="card-grid">';
   cards.forEach(function (d) {
@@ -735,10 +835,19 @@ function cardGridHtml(cards, dex) {
     var existing = null;
     state.entries.forEach(function (e) { if (e.card_id === d.id) existing = e; });
     var owned = existing ? existing.owned : false;
+    var ownedFins = (existing && existing.finishes_owned) || {};
     var img = cardImageUrl(d);
     var priceHtml = (pr.usd != null || pr.eur != null)
       ? fmtUSD(pr.usd) + '<span class="eur">' + fmtEUR(pr.eur) + '</span>'
       : '<span class="no-price">No price data</span>';
+    var finHtml = '';
+    if (pr.list.length) {
+      finHtml = '<div class="cfinishes">' + pr.list.map(function (f) {
+        var fo = !!ownedFins[f.key];
+        return '<button class="cfin' + (fo ? ' owned' : '') + '" data-finish="' + esc(f.key) + '" data-card="' + esc(d.id) + '" data-dex="' + dex + '">' +
+          esc(f.label) + ' ' + (f.usd != null ? fmtUSD(f.usd) : '—') + (fo ? ' ✓' : '') + '</button>';
+      }).join('') + '</div>';
+    }
     h += '<div class="tcg-card' + (owned ? ' owned' : '') + '" data-cardid="' + esc(d.id) + '">' +
       '<div class="img-wrap"><div class="img-ph">◉</div>' +
       (img ? '<img src="' + esc(img) + '" alt="' + esc(d.name) + '" loading="lazy" onerror="this.remove()">' : '') +
@@ -746,6 +855,7 @@ function cardGridHtml(cards, dex) {
       '<div class="cname">' + esc(d.name) + '</div>' +
       '<div class="cmeta">' + esc((d.set && d.set.name) || '') + (d.rarity ? ' · ' + esc(d.rarity) : '') + '</div>' +
       '<div class="cprice">' + priceHtml + '</div>' +
+      finHtml +
       '<button class="toggle-btn ' + (owned ? 'owned' : 'need') + '" data-card="' + esc(d.id) + '" data-dex="' + dex + '">' +
       (owned ? '✓ Owned' : 'Need') + '</button></div>';
   });
@@ -757,16 +867,40 @@ function bindCardGrid(container, dex, cards) {
   (cards || []).forEach(function (d) { byId[d.id] = d; });
   container.querySelectorAll('.tcg-card').forEach(function (el) {
     var id = el.getAttribute('data-cardid');
-    var wrap = el.querySelector('.img-wrap');
-    if (wrap) {
-      wrap.addEventListener('click', function () {
-        var d = byId[id];
-        if (d) openFinishPicker(d, entryForCard(id), dex);
-      });
-    }
+    // The whole card opens the finish picker, except the buttons on it.
+    el.addEventListener('click', function (ev) {
+      if (ev.target.closest('button')) return;
+      var d = byId[id];
+      if (d) openFinishPicker(d, entryForCard(id), dex);
+    });
   });
-  container.querySelectorAll('[data-card]').forEach(function (btn) {
-    btn.addEventListener('click', function () { toggleDetailCard(btn, dex); });
+  container.querySelectorAll('.cfin').forEach(function (btn) {
+    btn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      var cardId = btn.getAttribute('data-card');
+      var key = btn.getAttribute('data-finish');
+      var d = byId[cardId];
+      var e2 = toggleFinishByCard(cardId, key, d, dex);
+      var owned2 = e2 && e2.finishes_owned && e2.finishes_owned[key];
+      btn.classList.toggle('owned', !!owned2);
+      // Re-render the chip label with its price and checkmark.
+      var pr = d ? priceFromDetail(d) : null;
+      var f = pr ? pr.list.filter(function (x) { return x.key === key; })[0] : null;
+      btn.textContent = (f ? f.label + ' ' + (f.usd != null ? fmtUSD(f.usd) : '—') : finishLabel(key)) + (owned2 ? ' ✓' : '');
+      var card = btn.closest('.tcg-card');
+      if (card) card.classList.toggle('owned', !!(e2 && e2.owned));
+      var tog = card ? card.querySelector('[data-card].toggle-btn') : null;
+      if (tog) {
+        tog.textContent = (e2 && e2.owned) ? '✓ Owned' : 'Need';
+        tog.className = 'toggle-btn ' + ((e2 && e2.owned) ? 'owned' : 'need');
+      }
+    });
+  });
+  container.querySelectorAll('[data-card].toggle-btn').forEach(function (btn) {
+    btn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      toggleDetailCard(btn, dex);
+    });
   });
 }
 function entryForCard(cardId) {
@@ -1236,10 +1370,7 @@ function init() {
   $('#cardSearchBtn').addEventListener('click', function () { openCardSearch(query.trim()); });
   document.querySelectorAll('#filterRow .chip').forEach(function (chip) {
     chip.addEventListener('click', function () {
-      document.querySelectorAll('#filterRow .chip').forEach(function (c) { c.classList.remove('active'); });
-      chip.classList.add('active');
-      filter = chip.getAttribute('data-filter');
-      if (currentView.kind !== 'home') currentView = { kind: 'home' };
+      setFilter(chip.getAttribute('data-filter'));
       render();
     });
   });
