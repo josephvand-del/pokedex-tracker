@@ -30,7 +30,7 @@ var LS_CACHE = 'pokedex-tracker-cards-v1';
 var LS_THEME = 'pokedex-tracker-theme';
 var CARD_CACHE_TTL = 24 * 3600 * 1000;
 var CARD_CACHE_MAX = 600;
-var APP_VERSION = 7;
+var APP_VERSION = 8;
 
 var SPECIES = [];
 var NEEDS_REVIEW = [];
@@ -83,30 +83,9 @@ function finishLabel(k) {
   if (FINISH_LABELS[k]) return FINISH_LABELS[k];
   return String(k).replace(/-/g, ' ').replace(/\b\w/g, function (c) { return c.toUpperCase(); });
 }
-/* v5: per-finish card image. TCGdex exposes ONE image per card — the
-   `image` field is the same for every finish, and `variants_detailed`
-   carries pricing only, no image URL (verified Dec 7, 2026 on
-   swsh10-121 Noctowl and sv03.5-025 Pikachu). So the finish pattern is
-   rendered as a CSS overlay on the card image, tied to the selected
-   finish: it changes whenever the finish changes. 'normal', 'unlimited'
-   and 'cardmarket' have no pattern (they are the plain print). */
-var FINISH_OVERLAY = {
-  'holofoil': 'holofoil', 'reverse-holofoil': 'reverse-holofoil',
-  '1st-edition-holofoil': '1st-edition-holofoil',
-  'unlimited-holofoil': 'unlimited-holofoil',
-  'pokeball-pattern': 'pokeball-pattern',
-  'masterball-pattern': 'masterball-pattern',
-  'cosmos-holo': 'cosmos-holo',
-  'quickball-pattern': 'quickball-pattern',
-  'loveball-pattern': 'loveball-pattern',
-  'trick-or-trade-2024': 'reverse-holofoil',
-  'cardmarket-holo': 'cardmarket-holo'
-};
-function finishOverlayHtml(key) {
-  var cls = FINISH_OVERLAY[key];
-  if (!cls) return '';
-  return '<span class="fin-ov fin-ov-' + cls + '" aria-hidden="true"></span>';
-}
+/* v8: no holo pattern overlays (removed Dec 7, 2026 — Joseph: drop the
+   fake pattern). Every card shows its real TCGdex image; the finish is
+   a text badge/label only. */
 /* Every finish TCGdex lists for a card, with its own price AND its full
    price range. TCGplayer keys are the finishes (USD market price);
    Cardmarket gives avg (normal) and avg-holo (holo) in EUR. Each finish
@@ -1232,7 +1211,6 @@ function cardGridHtml(cards, dex) {
     h += '<div class="tcg-card' + (owned ? ' owned' : '') + '" data-cardid="' + esc(d.id) + '">' +
       '<div class="img-wrap"><div class="img-ph">◉</div>' +
       (img ? '<img src="' + esc(img) + '" alt="' + esc(d.name) + '" loading="lazy" onerror="this.remove()">' : '') +
-      (img && badgeFin ? finishOverlayHtml(badgeFin.key) : '') +
       badgeHtml + checkHtml +
       '</div>' +
       '<div class="cname">' + esc(d.name) + '</div>' +
@@ -1330,7 +1308,7 @@ function toggleFinishByCard(cardId, key, detail, dex) {
   toast('Added ' + detail.name + ' (' + finishLabel(key) + ') to your collection');
   return e;
 }
-/* v5: recompute one card tile's badge / finish overlay / owned check /
+/* v5: recompute one card tile's badge / owned check /
    toggle button from state, after a finish toggle inside the tile.
    The species grid also re-renders via detailRefresh (called from
    toggleFinish / addCardEntry); this keeps the tile in sync in the
@@ -1351,8 +1329,6 @@ function updateTileCard(cardEl, d, dex) {
       badge.style.display = '';
     } else badge.style.display = 'none';
   }
-  var ov = cardEl.querySelector('.fin-ov');
-  if (ov) ov.className = 'fin-ov' + (badgeFin ? ' fin-ov-' + badgeFin.key : '');
   var owned = !!(existing && existing.owned);
   var wrap = cardEl.querySelector('.img-wrap');
   var check = cardEl.querySelector('.owned-check');
@@ -1689,7 +1665,7 @@ function renderCardDetail(d, entry, dex, finishKey) {
   var html = '<div class="card-detail">' +
     '<div class="cd-head"><button class="cd-back icon-btn" id="cardBack" aria-label="Back">←</button>' +
     '<button class="cd-share icon-btn" id="cardShare" aria-label="Share">↗</button></div>' +
-    (img ? '<div class="cd-img-wrap"><img class="cd-img" src="' + esc(img) + '" alt="' + esc(d.name) + '" onerror="this.remove()">' + finishOverlayHtml(finishKey) + '</div>' : '<div class="img-ph big">◉</div>') +
+    (img ? '<div class="cd-img-wrap"><img class="cd-img" src="' + esc(img) + '" alt="' + esc(d.name) + '" onerror="this.remove()"></div>' : '<div class="img-ph big">◉</div>') +
     '<h2 class="cd-name">' + esc(d.name) + '</h2>' +
     '<div class="cd-set">' + esc((d.set && d.set.name) || '') + (d.rarity ? ' · ' + esc(d.rarity) : '') + '</div>';
   // Variant dropdown
