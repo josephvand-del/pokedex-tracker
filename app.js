@@ -1,23 +1,93 @@
-/* Pokedex Tracker v1 — Dex-style TCG tracker.
+/* Pokedex Tracker v2 — Dex-style TCG tracker.
    Data: PokeAPI (species) + TCGdex (cards/prices), both free, no keys.
    Collection seeds from data/collection.json (Joseph's sheet import) and
-   lives in localStorage after that. */
+   lives in localStorage after that. v2 adds: per-finish collecting
+   (holo / reverse holo / pokeball pattern / ...), a card scanner
+   (Tesseract OCR + manual name search), variant detail pages that show
+   only that variant's cards, variant images (card or form sprite),
+   and honest "no price data" states. */
 'use strict';
 
 var TCG = 'https://api.tcgdex.net/v2/en';
 var SPRITE = function (id) { return 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/' + id + '.png'; };
-var LS_STATE = 'pokedex-tracker-v1';
+var LS_STATE = 'pokedex-tracker-v1';   // key kept from v1 on purpose: v2 migrates the stored state in place
 var LS_CACHE = 'pokedex-tracker-cards-v1';
 var LS_THEME = 'pokedex-tracker-theme';
 var CARD_CACHE_TTL = 24 * 3600 * 1000;
 var CARD_CACHE_MAX = 600;
+var APP_VERSION = 2;
 
 var SPECIES = [];
 var NEEDS_REVIEW = [];
-var state = null;               // { version: 1, entries: [...] }
+var state = null;               // { version: 2, entries: [...] }
 var currentView = { kind: 'home' };
 var filter = 'all';             // all | owned | need
 var query = '';
+var cardIdUseCount = {};        // "pokemon|card_id" -> entries sharing that card image
+
+/* ---------- finishes ---------- */
+var FINISH_LABELS = {
+  'normal': 'Normal',
+  'holofoil': 'Holofoil',
+  'reverse-holofoil': 'Reverse holo',
+  '1st-edition-holofoil': '1st edition holo',
+  'unlimited-holofoil': 'Unlimited holo',
+  '1st-edition': '1st edition',
+  'unlimited': 'Unlimited',
+  'pokeball-pattern': 'Poké Ball pattern',
+  'masterball-pattern': 'Master Ball pattern',
+  'cardmarket': 'Cardmarket avg',
+  'cardmarket-holo': 'Cardmarket holo avg'
+};
+var FINISH_ORDER = ['normal', 'holofoil', 'reverse-holofoil', '1st-edition-holofoil',
+  'unlimited-holofoil', 'pokeball-pattern', 'masterball-pattern',
+  '1st-edition', 'unlimited', 'cardmarket', 'cardmarket-holo'];
+function finishLabel(k) {
+  if (FINISH_LABELS[k]) return FINISH_LABELS[k];
+  return String(k).replace(/-/g, ' ').replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+}
+/* Every finish TCGdex lists for a card, with its own price.
+   TCGplayer keys are the finishes (USD market price); Cardmarket gives
+   avg (normal) and avg-holo (holo) in EUR. Cards with no TCGplayer
+   finishes but a Cardmarket avg get a Cardmarket finish instead. */
+function finishesFromDetail(d) {
+  var p = (d && d.pricing) || {};
+  var tcp = p.tcgplayer || {};
+  var cm = p.cardmarket || {};
+  var list = [];
+  Object.keys(tcp).forEach(function (k) {
+    var v = tcp[k];
+    if (v && typeof v === 'object' && v.marketPrice != null) {
+      var eur = null;
+      if (k === 'normal' && cm.avg != null) eur = cm.avg;
+      if (k === 'holofoil' && cm['avg-holo'] != null) eur = cm['avg-holo'];
+      list.push({ key: k, label: finishLabel(k), usd: v.marketPrice, eur: eur });
+    }
+  });
+  if (!list.length && (cm.avg != null || cm['avg-holo'] != null)) {
+    if (cm.avg != null) list.push({ key: 'cardmarket', label: 'Cardmarket avg', usd: null, eur: cm.avg });
+    if (cm['avg-holo'] != null) list.push({ key: 'cardmarket-holo', label: 'Cardmarket holo avg', usd: null, eur: cm['avg-holo'] });
+  }
+  list.sort(function (a, b) {
+    var ia = FINISH_ORDER.indexOf(a.key), ib = FINISH_ORDER.indexOf(b.key);
+    if (ia === -1) ia = 99;
+    if (ib === -1) ib = 99;
+    return ia - ib || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  });
+  var usd = null;
+  list.forEach(function (f) { if (usd == null && f.usd != null) usd = f.usd; });
+  var eur = cm.avg != null ? cm.avg : null;
+  var eurHolo = cm['avg-holo'] != null ? cm['avg-holo'] : null;
+  var source = 'none';
+  if (list.some(function (f) { return f.usd != null; })) source = 'tcgplayer';
+  else if (eur != null || eurHolo != null) source = 'cardmarket';
+  return { list: list, usd: usd, eur: eur, eurHolo: eurHolo, source: source };
+}
+function priceFromDetail(d) { return finishesFromDetail(d); }
+function primaryFinishKey(e) {
+  if (e && e.finishes && e.finishes.length) return e.finishes[0];
+  return null;
+}
 
 /* ---------- helpers ---------- */
 function $(sel) { return document.querySelector(sel); }
@@ -41,18 +111,109 @@ function loadJson(url) {
     return r.json();
   });
 }
+function fetchJsonRetry(url, tries) {
+  tries = tries || 3;
+  function attempt(n) {
+    return fetch(url).then(function (r) {
+      if (!r.ok) {
+        if ((r.status === 429 || r.status >= 500) && n < tries) {
+          return new Promise(function (res) { setTimeout(res, 800 * n); }).then(function () { return attempt(n + 1); });
+        }
+        throw new Error('HTTP ' + r.status);
+      }
+      return r.json();
+    }).catch(function (err) {
+      if (n < tries && (!err.message || err.message.indexOf('HTTP') !== 0)) {
+        return new Promise(function (res) { setTimeout(res, 800 * n); }).then(function () { return attempt(n + 1); });
+      }
+      throw err;
+    });
+  }
+  return attempt(1);
+}
 
 /* ---------- state ---------- */
 function saveState() {
   try { localStorage.setItem(LS_STATE, JSON.stringify(state)); } catch (e) { /* storage full */ }
 }
-function seedState(collection) {
-  var entries = [];
+function normalizeEntry(e) {
+  if (!e.prices || typeof e.prices !== 'object') e.prices = {};
+  if (!Array.isArray(e.finishes)) e.finishes = [];
+  if (!e.finishes_owned || typeof e.finishes_owned !== 'object') e.finishes_owned = {};
+  if (e.price_usd === undefined) e.price_usd = null;
+  if (e.price_eur === undefined) e.price_eur = null;
+  if (e.price_eur_holo === undefined) e.price_eur_holo = null;
+  if (!e.price_source) e.price_source = (e.price_usd != null || e.price_eur != null) ? 'tcgplayer' : 'none';
+  if (e.price_note === undefined) e.price_note = null;
+  if (e.form_sprite_url === undefined) e.form_sprite_url = null;
+  return e;
+}
+/* Merge the fresh sheet import with Joseph's stored toggles: the import is
+   the source of truth for cards/prices/images, localStorage for owned. */
+function loadState(collection) {
+  var fresh = [];
   Object.keys(collection.tabs).forEach(function (tab) {
-    collection.tabs[tab].entries.forEach(function (e) { entries.push(e); });
+    collection.tabs[tab].entries.forEach(function (e) { fresh.push(normalizeEntry(e)); });
   });
-  state = { version: 1, seededAt: new Date().toISOString(), entries: entries };
+  var raw = null;
+  try { raw = localStorage.getItem(LS_STATE); } catch (e) {}
+  if (!raw) {
+    state = { version: APP_VERSION, seededAt: new Date().toISOString(), entries: fresh };
+    saveState();
+    return;
+  }
+  var stored = null;
+  try { stored = JSON.parse(raw); } catch (e) {}
+  if (!stored || !Array.isArray(stored.entries)) {
+    state = { version: APP_VERSION, seededAt: new Date().toISOString(), entries: fresh };
+    saveState();
+    return;
+  }
+  var byId = {};
+  stored.entries.forEach(function (e) { byId[e.id] = e; });
+  // Content index (tab | pokemon | variant) -> stored entry. Older stored
+  // states can carry duplicate ids (the hidden Regional tab's three
+  // interleaved lists shared row numbers), and v2 renamed the duplicates to
+  // stay unique — so an id match alone can point at the wrong stored entry.
+  // When the id-matched entry is for a different pokemon, fall back to the
+  // content match so Joseph's toggles land on the right card.
+  var byContent = {};
+  stored.entries.forEach(function (e) {
+    var k = (e.tab || '') + '|' + (e.pokemon || '') + '|' + (e.variant || '');
+    if (!byContent[k]) byContent[k] = e;
+  });
+  var freshIds = {};
+  fresh.forEach(function (e) { freshIds[e.id] = true; });
+  var merged = fresh.map(function (e) {
+    var s = byId[e.id];
+    if (s && s.pokemon && e.pokemon && s.pokemon !== e.pokemon) s = null;
+    if (!s) s = byContent[(e.tab || '') + '|' + (e.pokemon || '') + '|' + (e.variant || '')];
+    if (!s) s = byId[e.id];
+    if (!s) return e;
+    e.owned = !!s.owned;
+    if (s.finishes_owned && typeof s.finishes_owned === 'object') e.finishes_owned = s.finishes_owned;
+    else e.finishes_owned = {};
+    if (!e.owned) e.finishes_owned = {};
+    if (e.owned && e.finishes && e.finishes.length && !Object.keys(e.finishes_owned).length) {
+      e.finishes_owned = {};
+      e.finishes_owned[e.finishes[0]] = true;
+    }
+    return e;
+  });
+  stored.entries.forEach(function (s) {
+    if (!freshIds[s.id]) merged.push(normalizeEntry(s)); // cards he added in the app
+  });
+  state = { version: APP_VERSION, mergedAt: new Date().toISOString(), entries: merged };
   saveState();
+}
+function computeCardSharing() {
+  var counts = {};
+  state.entries.forEach(function (e) {
+    if (!e.card_id || !e.pokemon) return;
+    var k = e.pokemon + '|' + e.card_id;
+    counts[k] = (counts[k] || 0) + 1;
+  });
+  cardIdUseCount = counts;
 }
 function entryById(id) {
   for (var i = 0; i < state.entries.length; i++) if (state.entries[i].id === id) return state.entries[i];
@@ -64,7 +225,21 @@ function entriesByTab(tab) {
 function toggleEntry(id) {
   var e = entryById(id);
   if (!e) return;
-  e.owned = !e.owned;
+  var key = primaryFinishKey(e);
+  if (key) { toggleFinish(id, key); return; }
+  e.owned = !e.owned; // no finishes on record (no pricing): plain toggle
+  saveState();
+  updateProgress();
+  renderDrawer();
+  render();
+}
+function toggleFinish(id, key) {
+  var e = entryById(id);
+  if (!e) return;
+  e.finishes_owned = e.finishes_owned || {};
+  if (e.finishes_owned[key]) delete e.finishes_owned[key];
+  else e.finishes_owned[key] = true;
+  e.owned = Object.keys(e.finishes_owned).length > 0;
   saveState();
   updateProgress();
   renderDrawer();
@@ -84,12 +259,51 @@ function speciesOwnedCount() {
   Object.keys(base).forEach(function (d) { if (base[d].owned) n++; });
   return n;
 }
-function collectionValueUSD() {
-  var sum = 0, priced = 0;
+/* Collection value = sum of the market prices of the finishes actually owned. */
+function collectionValue() {
+  var usd = 0, eur = 0, pricedUsd = 0, pricedEur = 0;
   state.entries.forEach(function (e) {
-    if (e.owned && e.price_usd != null) { sum += Number(e.price_usd); priced++; }
+    if (!e.owned) return;
+    var fins = e.finishes_owned || {};
+    var keys = Object.keys(fins).filter(function (k) { return fins[k]; });
+    if (!keys.length && e.finishes && e.finishes.length) keys = [e.finishes[0]]; // legacy owned entry
+    keys.forEach(function (k) {
+      var p = (e.prices || {})[k];
+      if (p != null) { usd += Number(p); pricedUsd++; }
+      if (k === 'normal' && e.price_eur != null) { eur += Number(e.price_eur); pricedEur++; }
+      if (k === 'holofoil' && e.price_eur_holo != null) { eur += Number(e.price_eur_holo); pricedEur++; }
+      if (k === 'cardmarket' && e.price_eur != null) { eur += Number(e.price_eur); pricedEur++; }
+      if (k === 'cardmarket-holo' && e.price_eur_holo != null) { eur += Number(e.price_eur_holo); pricedEur++; }
+    });
   });
-  return { sum: sum, priced: priced };
+  return { usd: usd, eur: eur, pricedUsd: pricedUsd, pricedEur: pricedEur };
+}
+
+/* ---------- variant images ---------- */
+/* The variant's own image: the variant card when it depicts that variant,
+   else the variant form's sprite (PokeAPI), else the card image, else the
+   base sprite only for lists where the entry IS the base Pokemon (park),
+   else no image (placeholder). A card image shared by 2+ entries of the
+   same Pokemon does not depict the variant (e.g. Aegislash Shield/Blade
+   both use the same Aegislash card), so the form sprite wins there. */
+function variantImage(e) {
+  if (!e) return null;
+  var shared = e.card_id && e.pokemon && (cardIdUseCount[e.pokemon + '|' + e.card_id] || 0) > 1;
+  if (e.form_sprite_url && (!e.image_url || shared)) return { src: e.form_sprite_url, kind: 'form' };
+  if (e.image_url) return { src: e.image_url, kind: 'card' };
+  if (e.form_sprite_url) return { src: e.form_sprite_url, kind: 'form' };
+  if (e.dex && !e.variant && !e.region && !e.tcg_card) return { src: SPRITE(e.dex), kind: 'sprite' };
+  return null;
+}
+function entryPriceHtml(e) {
+  if (e.price_usd != null || e.price_eur != null) {
+    return '<div class="trow-price">' + fmtUSD(e.price_usd) + '<span class="eur">' + fmtEUR(e.price_eur) + '</span></div>';
+  }
+  if (e.card_id) {
+    var note = e.price_note === 'pocket' ? 'TCG Pocket — no market price' : 'No price data';
+    return '<div class="trow-price no-price">' + note + '</div>';
+  }
+  return '';
 }
 
 /* ---------- progress + drawer ---------- */
@@ -99,9 +313,10 @@ function updateProgress() {
   $('#statSpecies').textContent = speciesOwnedCount() + '/1025';
   $('#statOwned').textContent = owned;
   $('#statNeed').textContent = need;
-  var v = collectionValueUSD();
-  $('#statValue').textContent = '$' + Math.round(v.sum).toLocaleString();
-  $('#statValue').title = 'Sum of TCGplayer market prices for ' + v.priced + ' owned cards with a known price';
+  var v = collectionValue();
+  $('#statValue').textContent = '$' + Math.round(v.usd).toLocaleString();
+  $('#statValue').title = 'Sum of TCGplayer market prices for ' + v.pricedUsd + ' owned finishes' +
+    (v.eur > 0 ? ' + €' + Math.round(v.eur).toLocaleString() + ' Cardmarket (' + v.pricedEur + ' finishes)' : '');
 }
 
 var TRACKERS = [
@@ -142,6 +357,7 @@ function renderDrawer() {
   html += '<div class="nav-sec">Browse</div>';
   html += navItem('home', '◉ Pokédex (1025)', speciesOwnedCount() + '/1025');
   html += navItem('needs', '◎ Needs list', state.entries.filter(function (e) { return !e.owned; }).length + ' to find');
+  html += navItem('scan', '📷 Scan a card', '');
   html += '<div class="nav-sec">Variant trackers</div>';
   TRACKERS.forEach(function (t) {
     if (t.key === 'tcg-cards' && trackerEntries('tcg-cards').length === 0) return; // only show once used
@@ -162,6 +378,7 @@ function renderDrawer() {
     btn.addEventListener('click', function () {
       var v = btn.getAttribute('data-view');
       closeDrawer();
+      if (v === 'scan') { openScanner(); return; }
       if (v === 'home') currentView = { kind: 'home' };
       else if (v === 'needs') currentView = { kind: 'needs' };
       else if (v === 'review') currentView = { kind: 'review' };
@@ -240,29 +457,39 @@ function renderHome(view) {
 }
 
 function trackerRowHtml(e) {
-  var img = e.image_url
-    ? '<img class="thumb" src="' + esc(e.image_url) + '" alt="" loading="lazy">'
+  var img = variantImage(e);
+  var imgHtml = img
+    ? '<img class="thumb" src="' + esc(img.src) + '" alt="" loading="lazy" onerror="this.remove()">'
     : '<div class="thumb-ph">◉</div>';
   var sub = [];
   if (e.variant) sub.push(esc(e.variant));
   if (e.region) sub.push(esc(e.region) + ' form');
   if (e.dex) sub.push('#' + String(e.dex).padStart(4, '0'));
-  var price = (e.price_usd != null)
-    ? '<div class="trow-price">' + fmtUSD(e.price_usd) + '<span class="eur">' + fmtEUR(e.price_eur) + '</span></div>'
-    : '';
-  return '<div class="trow' + (e.owned ? ' owned' : '') + '">' + img +
+  return '<div class="trow' + (e.owned ? ' owned' : '') + '" data-entry="' + esc(e.id) + '">' + imgHtml +
     '<div class="trow-info"><div class="trow-name">' + esc(e.pokemon || '?') + '</div>' +
     (sub.length ? '<div class="trow-sub">' + sub.join(' · ') + '</div>' : '') +
     (e.tcg_card ? '<div class="trow-card">' + esc(e.tcg_card) + '</div>' : '') +
-    price + '</div>' +
+    entryPriceHtml(e) + '</div>' +
     '<button class="toggle-btn ' + (e.owned ? 'owned' : 'need') + '" data-entry="' + esc(e.id) + '">' +
     (e.owned ? '✓ Owned' : 'Need') + '</button></div>';
 }
 function bindToggles(view) {
   view.querySelectorAll('[data-entry]').forEach(function (btn) {
+    if (btn.tagName !== 'BUTTON') return;
     btn.addEventListener('click', function (ev) {
       ev.stopPropagation();
       toggleEntry(btn.getAttribute('data-entry'));
+    });
+  });
+}
+/* Tap a row to see that variant's cards (or the species, for base entries). */
+function bindRowClicks(view) {
+  view.querySelectorAll('.trow[data-entry]').forEach(function (row) {
+    row.addEventListener('click', function () {
+      var e = entryById(row.getAttribute('data-entry'));
+      if (!e) return;
+      if (!e.variant && !e.region && !e.tcg_card && e.dex) { openDetail(e.dex); return; }
+      openVariantDetail(e.id);
     });
   });
 }
@@ -274,7 +501,7 @@ function renderTracker(view, key) {
   var list = trackerEntries(key);
   var owned = list.filter(function (e) { return e.owned; }).length;
   var html = '<h2 class="view-title">' + esc(t.label) + '</h2>' +
-    '<p class="view-sub">' + owned + ' of ' + list.length + ' owned.</p>';
+    '<p class="view-sub">' + owned + ' of ' + list.length + ' owned. Tap a row to see that variant’s cards.</p>';
   if (!list.length) {
     html += '<p class="empty-note">No entries in this tracker yet.</p>';
   } else {
@@ -283,18 +510,19 @@ function renderTracker(view, key) {
   view.innerHTML = html;
   $('#resultCount').textContent = list.length + ' entries';
   bindToggles(view);
+  bindRowClicks(view);
 }
 
 function renderNeeds(view) {
   var list = state.entries.filter(function (e) { return !e.owned; });
   // cheapest first; unpriced last
   list.sort(function (a, b) {
-    var pa = a.price_usd == null ? Infinity : a.price_usd;
-    var pb = b.price_usd == null ? Infinity : b.price_usd;
+    var pa = a.price_usd == null ? (a.price_eur == null ? Infinity : a.price_eur * 1.1) : a.price_usd;
+    var pb = b.price_usd == null ? (b.price_eur == null ? Infinity : b.price_eur * 1.1) : b.price_usd;
     return pa - pb;
   });
   var html = '<h2 class="view-title">Needs list</h2>' +
-    '<p class="view-sub">' + list.length + ' cards to find, cheapest first. Prices are TCGplayer market (USD).</p>';
+    '<p class="view-sub">' + list.length + ' cards to find, cheapest first. Prices are TCGplayer market (USD) or Cardmarket (EUR).</p>';
   if (!list.length) {
     html += '<p class="empty-note">Nothing left to find — collection complete!</p>';
   } else {
@@ -306,6 +534,7 @@ function renderNeeds(view) {
   view.innerHTML = html;
   $('#resultCount').textContent = list.length + ' to find';
   bindToggles(view);
+  bindRowClicks(view);
 }
 
 function renderReview(view) {
@@ -338,38 +567,30 @@ function tcgCardDetail(id) {
   var cache = getCardCache();
   var hit = cache[id];
   if (hit && Date.now() - hit.ts < CARD_CACHE_TTL) return Promise.resolve(hit.data);
-  return fetch(TCG + '/cards/' + encodeURIComponent(id)).then(function (r) {
-    if (!r.ok) throw new Error('card ' + id + ' HTTP ' + r.status);
-    return r.json();
-  }).then(function (data) {
+  return fetchJsonRetry(TCG + '/cards/' + encodeURIComponent(id)).then(function (data) {
     var c = getCardCache();
     c[id] = { ts: Date.now(), data: data };
     saveCardCache(c);
     return data;
   });
 }
-function priceFromDetail(d) {
-  var p = d.pricing || {};
-  var tcp = p.tcgplayer || {};
-  var usd = null;
-  ['holofoil', 'normal', 'reverseHolofoil', '1stEditionHolofoil', 'unlimitedHolofoil', '1stEditionNormal', 'unlimitedNormal'].forEach(function (k) {
-    if (usd == null && tcp[k] && tcp[k].marketPrice != null) usd = tcp[k].marketPrice;
-  });
-  if (usd == null) {
-    Object.keys(tcp).forEach(function (k) {
-      var v = tcp[k];
-      if (usd == null && v && typeof v === 'object' && v.marketPrice != null) usd = v.marketPrice;
-    });
+/* Card image URL. TCGdex gives d.image as a base URL; for a few cards it is
+   null — the Shining Fates Shiny Vault subset (swsh4.5sv) has its images
+   under the swsh4.5 asset folder instead. */
+function cardImageUrl(d) {
+  if (!d) return null;
+  if (d.image) return d.image + '/high.webp';
+  var parts = String(d.id || '').split('-');
+  if (parts.length >= 2 && parts[0] === 'swsh4.5sv') {
+    return 'https://assets.tcgdex.net/en/swsh/swsh4.5/' + parts.slice(1).join('-') + '/high.webp';
   }
-  var cm = p.cardmarket || {};
-  var eur = cm.avg != null ? cm.avg : (cm.trend != null ? cm.trend : null);
-  return { usd: usd, eur: eur };
+  return null;
+}
+function fetchCardsByName(name) {
+  return fetchJsonRetry(TCG + '/cards?name=' + encodeURIComponent(name));
 }
 function fetchSpeciesCards(species) {
-  return fetch(TCG + '/cards?name=' + encodeURIComponent(species.search)).then(function (r) {
-    if (!r.ok) throw new Error('TCGdex search failed (HTTP ' + r.status + ')');
-    return r.json();
-  }).then(function (list) {
+  return fetchCardsByName(species.search).then(function (list) {
     var out = [];
     var batches = [];
     for (var i = 0; i < list.length; i += 12) batches.push(list.slice(i, i + 12));
@@ -388,7 +609,235 @@ function fetchSpeciesCards(species) {
   });
 }
 
-/* ---------- detail modal ---------- */
+/* ---------- variant detail ---------- */
+/* The TCGdex search name for a variant: its tracked card name when there is
+   one (hyphens normalised, ' Shiny' stripped — Shiny Vault cards are named
+   without 'Shiny'), else region + Pokemon, else a form-specific name, else
+   the base Pokemon name. */
+function variantSearchName(e) {
+  var name = e.tcg_card || null;
+  if (name) {
+    name = name.replace(/-EX\b/g, ' EX').replace(/-GX\b/g, ' GX');
+    if (/ Shiny$/.test(name)) name = name.replace(/ Shiny$/, '');
+    return name;
+  }
+  if (e.region && e.pokemon) return e.region + ' ' + e.pokemon;
+  if (e.variant && e.pokemon) {
+    var v = e.variant.replace(/\s*\(TCG\)\s*$/, '');
+    if (/^(Ice|Shadow) Rider$/i.test(v)) return v + ' ' + e.pokemon;
+    if (/^Radiant/i.test(v)) return 'Radiant ' + e.pokemon;
+    if (/^Dark/i.test(v)) return 'Dark ' + e.pokemon;
+    return e.pokemon;
+  }
+  return e.pokemon;
+}
+/* Does a fetched card belong to this variant? The card must be for the same
+   dex (when known) and its name must contain the variant's base name; when
+   the search name carries a specific print (VMAX / VSTAR / ex / GX), the
+   card must carry it too — a Gigantamax entry shows VMAX cards only. */
+function variantCardMatches(d, e, searchName) {
+  if (!d) return false;
+  if (e.dex && (d.dexId || []).indexOf(e.dex) === -1) return false;
+  var name = d.name.toLowerCase();
+  var core = String(searchName || '').toLowerCase();
+  var base = core.replace(/\s+(vmax|vstar|v|ex|gx|lv\.x|break)\s*$/, '');
+  if (!base || name.indexOf(base) === -1) return false;
+  var m = core.match(/\s+(vmax|vstar|ex|gx)\s*$/);
+  if (m && name.indexOf(m[1]) === -1) return false;
+  return true;
+}
+function fetchVariantCards(e) {
+  var name = variantSearchName(e);
+  function load(searchName) {
+    return fetchCardsByName(searchName).then(function (list) {
+      var out = [];
+      var batches = [];
+      for (var i = 0; i < list.length; i += 12) batches.push(list.slice(i, i + 12));
+      var chain = Promise.resolve();
+      batches.forEach(function (batch) {
+        chain = chain.then(function () {
+          return Promise.all(batch.map(function (c) { return tcgCardDetail(c.id).catch(function () { return null; }); }))
+            .then(function (details) {
+              details.forEach(function (d) {
+                if (variantCardMatches(d, e, searchName)) out.push(d);
+              });
+            });
+        });
+      });
+      return chain.then(function () {
+        out.sort(function (a, b) {
+          var sa = (a.set && a.set.name) || '', sb = (b.set && b.set.name) || '';
+          return sa < sb ? -1 : sa > sb ? 1 : String(a.localId).localeCompare(String(b.localId));
+        });
+        return out;
+      });
+    });
+  }
+  return load(name).then(function (cards) {
+    if (cards.length) return { cards: cards, fellBack: false };
+    if (name !== e.pokemon) {
+      return load(e.pokemon).then(function (cards2) { return { cards: cards2, fellBack: true }; });
+    }
+    return { cards: [], fellBack: false };
+  });
+}
+function openVariantDetail(entryId) {
+  var e = entryById(entryId);
+  if (!e) return;
+  var modal = $('#detailModal'), body = $('#detailBody');
+  modal.classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+  var img = variantImage(e);
+  var sub = [];
+  if (e.region) sub.push(e.region + ' form');
+  if (e.variant) sub.push(e.variant);
+  if (e.dex) sub.push('#' + String(e.dex).padStart(4, '0'));
+  var html = '<div class="detail-head">' +
+    (img && img.src
+      ? '<img src="' + esc(img.src) + '" alt="" onerror="this.remove()">'
+      : '<div class="img-ph big">◉</div>') +
+    '<div><h2>' + esc(e.pokemon || '?') + '</h2>' +
+    '<div class="dexline">' + sub.map(esc).join(' · ') + '</div>' +
+    '<div class="dexline" style="margin-top:6px">' + (e.owned ? '✓ In your collection' : '○ Not collected yet') + '</div>' +
+    '</div></div>';
+  if (e.card_id) {
+    html += '<div class="detail-sec">Tracked card</div><div class="row-list">' + trackerRowHtml(e) + '</div>';
+  } else if (e.tcg_card) {
+    html += '<div class="detail-sec">Tracked card</div><p class="view-sub">“' + esc(e.tcg_card) + '” — no TCGdex match yet, so no card image or price.</p>';
+  }
+  html += '<div class="detail-sec">All cards for this variant</div><div id="tcgList"><p class="loading">Loading cards from TCGdex…</p></div>';
+  body.innerHTML = html;
+  bindToggles(body);
+  bindRowClicks(body);
+  fetchVariantCards(e).then(function (res) {
+    var list = $('#tcgList');
+    if (!list) return;
+    if (!res.cards.length) {
+      list.innerHTML = '<p class="empty-note">No TCG cards found for this variant.</p>';
+      return;
+    }
+    var h = cardGridHtml(res.cards, e.dex);
+    if (res.fellBack) h += '<p class="view-sub" style="margin-top:10px">No form-specific cards found — showing all ' + esc(e.pokemon) + ' cards.</p>';
+    else h += '<p class="view-sub" style="margin-top:10px">' + res.cards.length + ' cards · tap a card image for its finishes · prices: TCGplayer market USD, Cardmarket avg EUR.</p>';
+    list.innerHTML = h;
+    bindCardGrid(list, e.dex, res.cards);
+  }).catch(function (err) {
+    var list = $('#tcgList');
+    if (list) list.innerHTML = '<p class="error-note">Could not load cards from TCGdex (' + esc(err.message) + '). Check your connection and try again.</p>';
+  });
+}
+
+/* ---------- card grid (shared by species + variant detail) ---------- */
+function cardGridHtml(cards, dex) {
+  var h = '<div class="card-grid">';
+  cards.forEach(function (d) {
+    var pr = priceFromDetail(d);
+    var existing = null;
+    state.entries.forEach(function (e) { if (e.card_id === d.id) existing = e; });
+    var owned = existing ? existing.owned : false;
+    var img = cardImageUrl(d);
+    var priceHtml = (pr.usd != null || pr.eur != null)
+      ? fmtUSD(pr.usd) + '<span class="eur">' + fmtEUR(pr.eur) + '</span>'
+      : '<span class="no-price">No price data</span>';
+    h += '<div class="tcg-card' + (owned ? ' owned' : '') + '" data-cardid="' + esc(d.id) + '">' +
+      '<div class="img-wrap"><div class="img-ph">◉</div>' +
+      (img ? '<img src="' + esc(img) + '" alt="' + esc(d.name) + '" loading="lazy" onerror="this.remove()">' : '') +
+      '</div>' +
+      '<div class="cname">' + esc(d.name) + '</div>' +
+      '<div class="cmeta">' + esc((d.set && d.set.name) || '') + (d.rarity ? ' · ' + esc(d.rarity) : '') + '</div>' +
+      '<div class="cprice">' + priceHtml + '</div>' +
+      '<button class="toggle-btn ' + (owned ? 'owned' : 'need') + '" data-card="' + esc(d.id) + '" data-dex="' + dex + '">' +
+      (owned ? '✓ Owned' : 'Need') + '</button></div>';
+  });
+  h += '</div>';
+  return h;
+}
+function bindCardGrid(container, dex, cards) {
+  var byId = {};
+  (cards || []).forEach(function (d) { byId[d.id] = d; });
+  container.querySelectorAll('.tcg-card').forEach(function (el) {
+    var id = el.getAttribute('data-cardid');
+    var wrap = el.querySelector('.img-wrap');
+    if (wrap) {
+      wrap.addEventListener('click', function () {
+        var d = byId[id];
+        if (d) openFinishPicker(d, entryForCard(id), dex);
+      });
+    }
+  });
+  container.querySelectorAll('[data-card]').forEach(function (btn) {
+    btn.addEventListener('click', function () { toggleDetailCard(btn, dex); });
+  });
+}
+function entryForCard(cardId) {
+  var found = null;
+  state.entries.forEach(function (e) { if (e.card_id === cardId) found = e; });
+  return found;
+}
+function speciesNameForDex(dex) {
+  var s = null;
+  SPECIES.forEach(function (x) { if (x.id === dex) s = x; });
+  return s ? s.display : null;
+}
+function addCardEntry(d, dex, finishKey) {
+  var pr = priceFromDetail(d);
+  var e = {
+    id: 'TCG Cards::' + d.id, tab: 'TCG Cards', row: 0,
+    pokemon: speciesNameForDex(dex) || ((d.dexId && d.dexId.length === 1) ? null : null),
+    variant: null, region: null,
+    tcg_card: d.name, image_url: cardImageUrl(d),
+    card_id: d.id, dex: dex || ((d.dexId && d.dexId[0]) || null),
+    owned: true, price_usd: pr.usd, price_eur: pr.eur, price_eur_holo: pr.eurHolo,
+    prices: {}, finishes: pr.list.map(function (f) { return f.key; }),
+    price_source: pr.source, price_note: null, form_sprite_url: null,
+    finishes_owned: {}
+  };
+  if (!e.pokemon) {
+    var s = null;
+    SPECIES.forEach(function (x) { if (x.id === e.dex) s = x; });
+    e.pokemon = s ? s.display : d.name;
+  }
+  pr.list.forEach(function (f) { if (f.usd != null) e.prices[f.key] = f.usd; });
+  if (finishKey) e.finishes_owned[finishKey] = true;
+  else if (e.finishes.length) e.finishes_owned[e.finishes[0]] = true;
+  state.entries.push(e);
+  saveState();
+  updateProgress();
+  renderDrawer();
+  return e;
+}
+function toggleFinishByCard(cardId, key, detail, dex) {
+  var existing = entryForCard(cardId);
+  if (existing) { toggleFinish(existing.id, key); return existing; }
+  var e = addCardEntry(detail, dex, key);
+  toast('Added ' + detail.name + ' (' + finishLabel(key) + ') to your collection');
+  return e;
+}
+function toggleDetailCard(btn, dex) {
+  var cardId = btn.getAttribute('data-card');
+  var existing = entryForCard(cardId);
+  if (existing) {
+    toggleEntry(existing.id);
+    var owned = existing.owned;
+    btn.textContent = owned ? '✓ Owned' : 'Need';
+    btn.className = 'toggle-btn ' + (owned ? 'owned' : 'need');
+    var card = btn.closest('.tcg-card');
+    if (card) card.classList.toggle('owned', owned);
+    return;
+  }
+  tcgCardDetail(cardId).then(function (d) {
+    var pr = priceFromDetail(d);
+    var key = pr.list.length ? pr.list[0].key : null;
+    addCardEntry(d, dex, key);
+    btn.textContent = '✓ Owned';
+    btn.className = 'toggle-btn owned';
+    var card = btn.closest('.tcg-card');
+    if (card) card.classList.add('owned');
+    toast('Added ' + d.name + ' to your collection');
+  }).catch(function () { toast('Could not add that card right now'); });
+}
+
+/* ---------- detail modal (species) ---------- */
 function openDetail(dex) {
   var s = null;
   SPECIES.forEach(function (x) { if (x.id === dex) s = x; });
@@ -414,6 +863,7 @@ function openDetail(dex) {
   html += '<div class="detail-sec">TCG cards</div><div id="tcgList"><p class="loading">Loading cards from TCGdex…</p></div>';
   body.innerHTML = html;
   bindToggles(body);
+  bindRowClicks(body);
   fetchSpeciesCards(s).then(function (cards) {
     var list = $('#tcgList');
     if (!list) return;
@@ -425,67 +875,250 @@ function openDetail(dex) {
       var sa = (a.set && a.set.name) || '', sb = (b.set && b.set.name) || '';
       return sa < sb ? -1 : sa > sb ? 1 : String(a.localId).localeCompare(String(b.localId));
     });
-    var h = '<div class="card-grid">';
-    cards.forEach(function (d) {
-      var pr = priceFromDetail(d);
-      var existing = null;
-      state.entries.forEach(function (e) { if (e.card_id === d.id) existing = e; });
-      var owned = existing ? existing.owned : false;
-      var img = (d.image || '') + '/high.webp';
-      h += '<div class="tcg-card' + (owned ? ' owned' : '') + '">' +
-        '<img src="' + esc(img) + '" alt="' + esc(d.name) + '" loading="lazy">' +
-        '<div class="cname">' + esc(d.name) + '</div>' +
-        '<div class="cmeta">' + esc((d.set && d.set.name) || '') + (d.rarity ? ' · ' + esc(d.rarity) : '') + '</div>' +
-        '<div class="cprice">' + fmtUSD(pr.usd) + '<span class="eur">' + fmtEUR(pr.eur) + '</span></div>' +
-        '<button class="toggle-btn ' + (owned ? 'owned' : 'need') + '" data-card="' + esc(d.id) + '" data-dex="' + dex + '">' +
-        (owned ? '✓ Owned' : 'Need') + '</button></div>';
-    });
-    h += '</div><p class="view-sub" style="margin-top:10px">' + cards.length + ' cards · prices: TCGplayer market USD, Cardmarket avg EUR.</p>';
-    list.innerHTML = h;
-    list.querySelectorAll('[data-card]').forEach(function (btn) {
-      btn.addEventListener('click', function () { toggleDetailCard(btn, s); });
-    });
+    list.innerHTML = cardGridHtml(cards, dex) +
+      '<p class="view-sub" style="margin-top:10px">' + cards.length + ' cards · tap a card image for its finishes · prices: TCGplayer market USD, Cardmarket avg EUR.</p>';
+    bindCardGrid(list, dex, cards);
   }).catch(function (err) {
     var list = $('#tcgList');
     if (list) list.innerHTML = '<p class="error-note">Could not load cards from TCGdex (' + esc(err.message) + '). Check your connection and try again.</p>';
   });
 }
-function toggleDetailCard(btn, species) {
-  var cardId = btn.getAttribute('data-card');
-  var existing = null;
-  state.entries.forEach(function (e) { if (e.card_id === cardId) existing = e; });
-  if (existing) {
-    toggleEntry(existing.id);
-    var owned = existing.owned;
-    btn.textContent = owned ? '✓ Owned' : 'Need';
-    btn.className = 'toggle-btn ' + (owned ? 'owned' : 'need');
-    btn.closest('.tcg-card').classList.toggle('owned', owned);
-    return;
-  }
-  // Not in the import yet — add it as a tracked TCG card.
-  tcgCardDetail(cardId).then(function (d) {
-    var pr = priceFromDetail(d);
-    var e = {
-      id: 'TCG Cards::' + cardId, tab: 'TCG Cards', row: 0,
-      pokemon: species.display, variant: null, region: null,
-      tcg_card: d.name, image_url: (d.image || '') + '/high.webp',
-      card_id: cardId, dex: species.id, owned: true,
-      price_usd: pr.usd, price_eur: pr.eur
-    };
-    state.entries.push(e);
-    saveState();
-    updateProgress();
-    renderDrawer();
-    btn.textContent = '✓ Owned';
-    btn.className = 'toggle-btn owned';
-    btn.closest('.tcg-card').classList.add('owned');
-    toast('Added ' + d.name + ' to your collection');
-  }).catch(function () { toast('Could not add that card right now'); });
-}
 function closeDetail() {
   $('#detailModal').classList.add('hidden');
   document.body.style.overflow = '';
   render();
+}
+
+/* ---------- finish picker ---------- */
+function openFinishPicker(d, entry, dex) {
+  var modal = $('#finishModal'), body = $('#finishBody');
+  modal.classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+  var pr = priceFromDetail(d);
+  var img = cardImageUrl(d);
+  var html = '<div class="finish-head">' +
+    (img ? '<img src="' + esc(img) + '" alt="" onerror="this.remove()">' : '<div class="img-ph big">◉</div>') +
+    '<div><h2>' + esc(d.name) + '</h2>' +
+    '<div class="dexline">' + esc((d.set && d.set.name) || '') + (d.rarity ? ' · ' + esc(d.rarity) : '') + '</div>' +
+    '<div class="dexline">Cardmarket avg ' + (pr.eur != null ? '€' + pr.eur.toFixed(2) : '—') +
+    (pr.eurHolo != null ? ' · holo €' + pr.eurHolo.toFixed(2) : '') + '</div>' +
+    '</div></div>';
+  html += '<div class="detail-sec">Finishes — tap to collect</div>';
+  if (!pr.list.length) {
+    html += '<p class="empty-note">No price data for this card in TCGdex, so there is nothing to collect by finish. Use the Need / Owned toggle on the card instead.</p>';
+  } else {
+    html += '<div class="finish-list">';
+    pr.list.forEach(function (f) {
+      var owned = entry && entry.finishes_owned && entry.finishes_owned[f.key];
+      html += '<div class="finish-row' + (owned ? ' owned' : '') + '">' +
+        '<div class="finish-info"><div class="finish-name">' + esc(f.label) + '</div>' +
+        '<div class="finish-price">' + (f.usd != null ? fmtUSD(f.usd) : '—') +
+        (f.eur != null ? '<span class="eur"> · €' + f.eur.toFixed(2) + '</span>' : '') + '</div></div>' +
+        '<button class="toggle-btn ' + (owned ? 'owned' : 'need') + '" data-finish="' + esc(f.key) + '" data-card="' + esc(d.id) + '">' +
+        (owned ? '✓ Owned' : 'Add') + '</button></div>';
+    });
+    html += '</div>';
+  }
+  html += '<p class="view-sub">Prices: TCGplayer market (USD). Collecting a finish adds the card to your collection; each finish is tracked separately.</p>';
+  body.innerHTML = html;
+  body.querySelectorAll('[data-finish]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var key = btn.getAttribute('data-finish');
+      var cardId = btn.getAttribute('data-card');
+      var e2 = toggleFinishByCard(cardId, key, d, dex);
+      var owned2 = e2 && e2.finishes_owned && e2.finishes_owned[key];
+      btn.textContent = owned2 ? '✓ Owned' : 'Add';
+      btn.className = 'toggle-btn ' + (owned2 ? 'owned' : 'need');
+      var row = btn.closest('.finish-row');
+      if (row) row.classList.toggle('owned', !!owned2);
+    });
+  });
+}
+function closeFinishPicker() {
+  $('#finishModal').classList.add('hidden');
+  document.body.style.overflow = '';
+}
+
+/* ---------- card scanner ---------- */
+var scanStream = null;
+function openScanner() {
+  $('#scanModal').classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+  $('#scanResults').innerHTML = '';
+  $('#scanStatus').textContent = '';
+  var ocr = $('#scanOcr');
+  ocr.classList.add('hidden');
+  ocr.innerHTML = '';
+}
+function closeScanner() {
+  stopCamera();
+  $('#scanModal').classList.add('hidden');
+  document.body.style.overflow = '';
+}
+function stopCamera() {
+  if (scanStream) {
+    scanStream.getTracks().forEach(function (t) { t.stop(); });
+    scanStream = null;
+  }
+  var v = $('#scanVideo');
+  if (v) v.srcObject = null;
+  $('#scanStartBtn').classList.remove('hidden');
+  $('#scanCaptureBtn').classList.add('hidden');
+}
+function startCamera() {
+  var status = $('#scanStatus');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    status.textContent = 'Camera is not available in this browser — upload a photo or type the name instead.';
+    return;
+  }
+  status.textContent = 'Starting camera…';
+  navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false }).then(function (stream) {
+    scanStream = stream;
+    var v = $('#scanVideo');
+    v.srcObject = stream;
+    status.textContent = 'Camera on — frame the card name and take a photo.';
+    $('#scanStartBtn').classList.add('hidden');
+    $('#scanCaptureBtn').classList.remove('hidden');
+  }).catch(function (err) {
+    status.textContent = 'Could not open the camera (' + (err && err.name ? err.name : 'denied') + ') — upload a photo or type the name instead.';
+  });
+}
+function capturePhoto() {
+  var v = $('#scanVideo');
+  if (!v || !v.videoWidth) {
+    $('#scanStatus').textContent = 'Camera is not ready yet — wait a moment and try again.';
+    return;
+  }
+  var canvas = $('#scanCanvas');
+  var scale = Math.min(1, 1200 / v.videoWidth);
+  canvas.width = Math.round(v.videoWidth * scale);
+  canvas.height = Math.round(v.videoHeight * scale);
+  canvas.getContext('2d').drawImage(v, 0, 0, canvas.width, canvas.height);
+  runOCR(canvas.toDataURL('image/jpeg', 0.85));
+}
+function loadTesseract() {
+  if (typeof Tesseract !== 'undefined') return Promise.resolve();
+  return new Promise(function (resolve, reject) {
+    var s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    s.onload = function () { resolve(); };
+    s.onerror = function () { reject(new Error('OCR library failed to load — check your connection')); };
+    document.head.appendChild(s);
+  });
+}
+function runOCR(dataUrl) {
+  var status = $('#scanStatus');
+  status.textContent = 'Reading the card… (first use downloads the reader, a few seconds)';
+  loadTesseract().then(function () {
+    return Tesseract.recognize(dataUrl, 'eng', {
+      logger: function (m) {
+        if (m.status === 'recognizing text') status.textContent = 'Reading the card… ' + Math.round((m.progress || 0) * 100) + '%';
+      }
+    });
+  }).then(function (res) {
+    var text = (res && res.data && res.data.text) || '';
+    var name = extractCardName(text);
+    var ocrBox = $('#scanOcr');
+    ocrBox.classList.remove('hidden');
+    ocrBox.innerHTML = '<div class="scan-ocr-label">Text read from the photo:</div><div class="scan-ocr-text">' +
+      esc(text.trim() || '(nothing readable)') + '</div>';
+    if (!name) {
+      status.textContent = 'Could not read a card name from that photo — try again with the name well lit and in frame, or type the name below.';
+      return;
+    }
+    $('#scanName').value = name;
+    status.textContent = 'Read "' + name + '" — searching TCGdex…';
+    scanSearch(name);
+  }).catch(function (err) {
+    status.textContent = 'Could not read the photo (' + (err && err.message ? err.message : 'OCR unavailable') + '). Type the name below to search instead.';
+  });
+}
+/* The card name is usually the first line, top-left, largest text.
+   Strip a trailing HP amount ('Charizard 330 HP' -> 'Charizard'). */
+function extractCardName(text) {
+  var lines = String(text || '').split(/\n+/).map(function (l) { return l.trim(); }).filter(Boolean);
+  function clean(l) {
+    var c = l.replace(/[^A-Za-z0-9'’\- !?.é]/g, ' ').replace(/\s+/g, ' ').trim();
+    c = c.replace(/\s*\d{2,3}\s*HP\s*$/i, '').trim();
+    return c;
+  }
+  for (var i = 0; i < Math.min(lines.length, 4); i++) {
+    var c = clean(lines[i]);
+    if (c && c.length >= 3 && /[A-Za-z]/.test(c)) return c;
+  }
+  return '';
+}
+function scanSearch(name) {
+  var q = String(name || '').trim();
+  var status = $('#scanStatus'), box = $('#scanResults');
+  if (!q) { status.textContent = 'Type a card name first.'; return; }
+  status.textContent = 'Searching TCGdex for "' + q + '"…';
+  box.innerHTML = '<p class="loading">Searching…</p>';
+  fetchCardsByName(q).then(function (list) {
+    if (!list.length) {
+      status.textContent = 'No cards match "' + q + '". Check the spelling, or try just the Pokémon name.';
+      box.innerHTML = '';
+      return;
+    }
+    status.textContent = list.length + ' match' + (list.length === 1 ? '' : 'es') +
+      ' — tap one to see its finishes and price, then add it if you want it.';
+    renderScanResults(list);
+  }).catch(function (err) {
+    status.textContent = 'Search failed (' + (err && err.message ? err.message : 'network error') + '). Try again.';
+    box.innerHTML = '';
+  });
+}
+function renderScanResults(list) {
+  var box = $('#scanResults');
+  var shown = list.slice(0, 30);
+  var h = '<div class="card-grid">';
+  shown.forEach(function (c) {
+    var img = c.image ? c.image + '/low.webp' : null;
+    h += '<div class="tcg-card scan-result" data-cs="' + esc(c.id) + '">' +
+      '<div class="img-wrap"><div class="img-ph">◉</div>' +
+      (img ? '<img src="' + esc(img) + '" alt="' + esc(c.name) + '" loading="lazy" onerror="this.remove()">' : '') + '</div>' +
+      '<div class="cname">' + esc(c.name) + '</div>' +
+      '<div class="cmeta">' + esc(c.id) + '</div>' +
+      '<div class="cprice">…</div></div>';
+  });
+  h += '</div>';
+  if (list.length > 30) h += '<p class="view-sub" style="margin-top:10px">Showing 30 of ' + list.length + ' matches — narrow the name to see more.</p>';
+  box.innerHTML = h;
+  enrichResultCards(box);
+}
+/* Fill in set + price for [data-cs] result cards and bind tap -> finish picker. */
+function enrichResultCards(box) {
+  var cards = Array.prototype.slice.call(box.querySelectorAll('[data-cs]'));
+  var i = 0;
+  function nextBatch() {
+    var batch = cards.slice(i, i + 12);
+    i += 12;
+    if (!batch.length) return;
+    Promise.all(batch.map(function (el) {
+      return tcgCardDetail(el.getAttribute('data-cs')).catch(function () { return null; });
+    })).then(function (details) {
+      details.forEach(function (d, idx) {
+        if (!d) return;
+        var el = batch[idx];
+        var pr = priceFromDetail(d);
+        var meta = el.querySelector('.cmeta');
+        var price = el.querySelector('.cprice');
+        if (meta) meta.textContent = (d.set && d.set.name ? d.set.name + ' · ' : '') + (d.rarity || '');
+        if (price) {
+          price.innerHTML = (pr.usd != null || pr.eur != null)
+            ? fmtUSD(pr.usd) + '<span class="eur">' + fmtEUR(pr.eur) + '</span>'
+            : '<span class="no-price">No price data</span>';
+        }
+        el.addEventListener('click', function () {
+          var dex = (d.dexId && d.dexId[0]) || null;
+          openFinishPicker(d, entryForCard(d.id), dex);
+        });
+        el.style.cursor = 'pointer';
+      });
+      nextBatch();
+    });
+  }
+  nextBatch();
 }
 
 /* ---------- card search ---------- */
@@ -496,13 +1129,10 @@ function openCardSearch(q) {
 }
 function renderCardSearch(view, q) {
   view.innerHTML = '<h2 class="view-title">TCG cards: “' + esc(q) + '”</h2>' +
-    '<p class="view-sub">Matching cards from TCGdex.</p>' +
+    '<p class="view-sub">Matching cards from TCGdex. Tap one to see its finishes and price.</p>' +
     '<div id="csList"><p class="loading">Searching…</p></div>';
   $('#resultCount').textContent = '';
-  fetch(TCG + '/cards?name=' + encodeURIComponent(q)).then(function (r) {
-    if (!r.ok) throw new Error('TCGdex search failed (HTTP ' + r.status + ')');
-    return r.json();
-  }).then(function (list) {
+  fetchCardsByName(q).then(function (list) {
     var box = $('#csList');
     if (!box) return;
     if (!list.length) { box.innerHTML = '<p class="empty-note">No cards match that search.</p>'; return; }
@@ -510,7 +1140,8 @@ function renderCardSearch(view, q) {
     var h = '<div class="card-grid">';
     shown.forEach(function (c) {
       h += '<div class="tcg-card" data-cs="' + esc(c.id) + '">' +
-        '<img src="' + esc((c.image || '') + '/low.webp') + '" alt="' + esc(c.name) + '" loading="lazy">' +
+        '<div class="img-wrap"><div class="img-ph">◉</div>' +
+        '<img src="' + esc((c.image || '') + '/low.webp') + '" alt="' + esc(c.name) + '" loading="lazy" onerror="this.remove()">' + '</div>' +
         '<div class="cname">' + esc(c.name) + '</div>' +
         '<div class="cmeta">' + esc(c.id) + '</div>' +
         '<div class="cprice">…</div></div>';
@@ -518,34 +1149,7 @@ function renderCardSearch(view, q) {
     h += '</div>';
     if (list.length > 60) h += '<p class="view-sub" style="margin-top:10px">Showing 60 of ' + list.length + ' matches — narrow your search to see more.</p>';
     box.innerHTML = h;
-    // Fill in set + price for each, in batches.
-    var cards = Array.prototype.slice.call(box.querySelectorAll('[data-cs]'));
-    var i = 0;
-    function nextBatch() {
-      var batch = cards.slice(i, i + 12);
-      i += 12;
-      if (!batch.length) return;
-      Promise.all(batch.map(function (el) {
-        return tcgCardDetail(el.getAttribute('data-cs')).catch(function () { return null; });
-      })).then(function (details) {
-        details.forEach(function (d, idx) {
-          if (!d) return;
-          var el = batch[idx];
-          var pr = priceFromDetail(d);
-          var meta = el.querySelector('.cmeta');
-          var price = el.querySelector('.cprice');
-          if (meta) meta.textContent = (d.set && d.set.name ? d.set.name + ' · ' : '') + (d.rarity || '');
-          if (price) price.innerHTML = fmtUSD(pr.usd) + '<span class="eur">' + fmtEUR(pr.eur) + '</span>';
-          el.addEventListener('click', function () {
-            var dex = (d.dexId && d.dexId[0]) || null;
-            if (dex) openDetail(dex); else toast('No Pokédex number for that card');
-          });
-          el.style.cursor = 'pointer';
-        });
-        nextBatch();
-      });
-    }
-    nextBatch();
+    enrichResultCards(box);
   }).catch(function (err) {
     var box = $('#csList');
     if (box) box.innerHTML = '<p class="error-note">Search failed (' + esc(err.message) + '). Try again.</p>';
@@ -585,8 +1189,9 @@ function importBackup(file) {
       var data = JSON.parse(reader.result);
       var entries = data.entries || data;
       if (!Array.isArray(entries) || !entries.length || !entries[0].id) throw new Error('bad file');
-      state = { version: 1, importedAt: new Date().toISOString(), entries: entries };
+      state = { version: APP_VERSION, importedAt: new Date().toISOString(), entries: entries.map(normalizeEntry) };
       saveState();
+      computeCardSharing();
       updateProgress();
       renderDrawer();
       render();
@@ -613,11 +1218,16 @@ function init() {
     applyTheme();
   });
   $('#menuBtn').addEventListener('click', openDrawer);
+  $('#scanBtn').addEventListener('click', openScanner);
   $('#drawerClose').addEventListener('click', closeDrawer);
   $('#backdrop').addEventListener('click', closeDrawer);
   $('#detailClose').addEventListener('click', closeDetail);
   $('#detailModal').addEventListener('click', function (ev) { if (ev.target === this) closeDetail(); });
-  document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { closeDetail(); closeDrawer(); } });
+  $('#finishClose').addEventListener('click', closeFinishPicker);
+  $('#finishModal').addEventListener('click', function (ev) { if (ev.target === this) closeFinishPicker(); });
+  $('#scanClose').addEventListener('click', closeScanner);
+  $('#scanModal').addEventListener('click', function (ev) { if (ev.target === this) closeScanner(); });
+  document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { closeDetail(); closeFinishPicker(); closeScanner(); closeDrawer(); } });
   $('#search').addEventListener('input', function (ev) {
     query = ev.target.value;
     if (currentView.kind !== 'home') currentView = { kind: 'home' };
@@ -633,6 +1243,19 @@ function init() {
       render();
     });
   });
+  // scanner controls
+  $('#scanStartBtn').addEventListener('click', startCamera);
+  $('#scanCaptureBtn').addEventListener('click', capturePhoto);
+  $('#scanFile').addEventListener('change', function (ev) {
+    var file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function () { runOCR(reader.result); };
+    reader.readAsDataURL(file);
+    ev.target.value = '';
+  });
+  $('#scanSearchBtn').addEventListener('click', function () { scanSearch($('#scanName').value); });
+  $('#scanName').addEventListener('keydown', function (ev) { if (ev.key === 'Enter') scanSearch(ev.target.value); });
   $('#exportBtn').addEventListener('click', function () { closeDrawer(); exportBackup(); });
   $('#importBtn').addEventListener('click', function () { $('#importFile').click(); });
   $('#importFile').addEventListener('change', function (ev) {
@@ -649,12 +1272,8 @@ function init() {
     SPECIES = res[0];
     var collection = res[1];
     NEEDS_REVIEW = collection.needs_review || [];
-    var raw = null;
-    try { raw = localStorage.getItem(LS_STATE); } catch (e) {}
-    if (raw) {
-      try { state = JSON.parse(raw); } catch (e) { state = null; }
-    }
-    if (!state || !Array.isArray(state.entries)) seedState(collection);
+    loadState(collection);
+    computeCardSharing();
     updateProgress();
     renderDrawer();
     render();

@@ -17,6 +17,7 @@
     <span class="brand-mark">◉</span>
     <span class="brand-name">Pokédex Tracker</span>
   </div>
+  <button id="scanBtn" class="icon-btn" aria-label="Scan a card">📷</button>
   <button id="themeBtn" class="icon-btn" aria-label="Toggle theme">🌙</button>
 </header>
 
@@ -64,6 +65,42 @@
   <div id="detailSheet">
     <button id="detailClose" class="icon-btn" aria-label="Close">✕</button>
     <div id="detailBody"></div>
+  </div>
+</div>
+
+<!-- Card finishes modal -->
+<div id="finishModal" class="hidden">
+  <div id="finishSheet">
+    <button id="finishClose" class="icon-btn" aria-label="Close">✕</button>
+    <div id="finishBody"></div>
+  </div>
+</div>
+
+<!-- Card scanner modal -->
+<div id="scanModal" class="hidden">
+  <div id="scanSheet">
+    <button id="scanClose" class="icon-btn" aria-label="Close">✕</button>
+    <div id="scanBody">
+      <h2 class="view-title">Scan a card</h2>
+      <p class="view-sub">Point the camera at a card — the name is read off the card, then matched against TCGdex. Or type the name below.</p>
+      <div id="scanCamWrap">
+        <video id="scanVideo" autoplay playsinline muted></video>
+        <canvas id="scanCanvas" class="hidden"></canvas>
+      </div>
+      <div class="scan-btns">
+        <button id="scanStartBtn" class="scan-btn">📷 Start camera</button>
+        <button id="scanCaptureBtn" class="scan-btn hidden">Take photo</button>
+        <label class="scan-btn" for="scanFile">Upload photo</label>
+        <input type="file" id="scanFile" accept="image/*" capture="environment" class="hidden">
+      </div>
+      <div id="scanStatus" class="scan-status"></div>
+      <div class="scan-manual">
+        <input id="scanName" type="text" placeholder="Or type the card name…" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button id="scanSearchBtn" class="scan-btn">Search</button>
+      </div>
+      <div id="scanOcr" class="scan-ocr hidden"></div>
+      <div id="scanResults"></div>
+    </div>
   </div>
 </div>
 

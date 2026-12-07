@@ -1,4 +1,4 @@
-/* Pokedex Tracker v1 — mobile-first, Dex-style */
+/* Pokedex Tracker v2 — mobile-first, Dex-style */
 :root {
   --bg: #f4f4f6;
   --surface: #ffffff;
@@ -162,18 +162,21 @@ input { font-family: inherit; }
 .toggle-btn.need { background: var(--need); border-color: var(--need); color: #fff; }
 .empty-note { color: var(--muted); padding: 18px 4px; text-align: center; }
 
-/* Detail modal */
-#detailModal {
+/* Detail / finish / scan modals */
+#detailModal, #finishModal, #scanModal {
   position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.55);
   display: flex; align-items: flex-end; justify-content: center;
 }
-#detailSheet {
+#detailSheet, #finishSheet, #scanSheet {
   background: var(--bg); width: 100%; max-width: 760px; max-height: 92vh;
   overflow-y: auto; border-radius: 18px 18px 0 0; padding: 14px 14px 30px;
   position: relative;
 }
-@media (min-width: 820px) { #detailModal { align-items: center; } #detailSheet { border-radius: 18px; max-height: 88vh; } }
-#detailClose { position: sticky; top: 0; float: right; z-index: 2; background: var(--surface2); color: var(--text); }
+@media (min-width: 820px) {
+  #detailModal, #finishModal, #scanModal { align-items: center; }
+  #detailSheet, #finishSheet, #scanSheet { border-radius: 18px; max-height: 88vh; }
+}
+#detailClose, #finishClose, #scanClose { position: sticky; top: 0; float: right; z-index: 2; background: var(--surface2); color: var(--text); }
 .detail-head { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; }
 .detail-head img { width: 96px; height: 96px; image-rendering: pixelated; }
 .detail-head h2 { margin: 0; font-size: 22px; }
@@ -241,3 +244,54 @@ input { font-family: inherit; }
 .review-item { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 8px; }
 .review-item .rtab { font-weight: 700; }
 .review-item .rrow { color: var(--muted); font-size: 13px; }
+
+/* v2: clickable rows + card images */
+.trow[data-entry] { cursor: pointer; }
+.trow[data-entry]:active { transform: scale(.99); }
+.img-wrap { position: relative; cursor: pointer; }
+.img-wrap .img-ph {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  font-size: 26px; color: var(--muted); background: var(--surface2); border-radius: 8px;
+}
+.img-wrap img { position: relative; width: 100%; border-radius: 8px; }
+.img-ph.big { width: 96px; height: 96px; font-size: 40px; background: var(--surface2); border-radius: 12px; display: flex; align-items: center; justify-content: center; color: var(--muted); }
+.no-price { color: var(--muted); font-weight: 400; font-style: italic; }
+
+/* v2: finish picker */
+.finish-head { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; }
+.finish-head img { width: 96px; border-radius: 8px; }
+.finish-head h2 { margin: 0; font-size: 20px; }
+.finish-head .dexline { color: var(--muted); font-size: 14px; }
+.finish-list { display: flex; flex-direction: column; gap: 8px; }
+.finish-row {
+  display: flex; gap: 10px; align-items: center;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 10px 12px; box-shadow: var(--shadow);
+}
+.finish-row.owned { border-color: var(--owned); background: var(--owned-soft); }
+.finish-info { flex: 1; min-width: 0; }
+.finish-name { font-weight: 700; font-size: 15px; }
+.finish-price { font-size: 13px; font-weight: 700; margin-top: 2px; }
+.finish-price .eur { color: var(--muted); font-weight: 400; }
+
+/* v2: scanner */
+#scanCamWrap { background: #000; border-radius: var(--radius); overflow: hidden; min-height: 120px; display: flex; align-items: center; justify-content: center; }
+#scanVideo { width: 100%; max-height: 52vh; display: block; }
+.scan-btns { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 4px; }
+.scan-btn {
+  border: 1px solid var(--border); background: var(--surface2); color: var(--text);
+  border-radius: 999px; padding: 10px 16px; font-size: 14px; font-weight: 700;
+}
+.scan-btn:active { background: var(--accent-soft); }
+.scan-status { color: var(--muted); font-size: 14px; min-height: 20px; margin: 6px 0; }
+.scan-manual { display: flex; gap: 8px; margin: 8px 0 12px; }
+#scanName {
+  flex: 1; min-width: 0; padding: 11px 14px; font-size: 16px;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface); color: var(--text); outline: none;
+}
+#scanName:focus { border-color: var(--accent); }
+.scan-ocr { background: var(--surface2); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 12px; }
+.scan-ocr-label { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
+.scan-ocr-text { font-size: 13px; white-space: pre-wrap; word-break: break-word; margin-top: 4px; }
+#scanResults .tcg-card { cursor: pointer; }
