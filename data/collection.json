@@ -2,16 +2,14 @@
  "generated": "2026-12-07T03:51:52Z",
  "summary": {
   "total": 3310,
-  "owned": 2535,
-  "need": 775,
-  "species_registered": 1022,
+  "owned": 2537,
+  "need": 773,
+  "species_registered": 1024,
   "species_total": 1025,
   "species_need": [
-   "Noctowl",
-   "Munchlax",
-   "Rockruff"
+   "Munchlax"
   ],
-  "entries_with_card": 2123,
+  "entries_with_card": 2125,
   "entries_priced": 711,
   "fossil_species": 25,
   "fossil_entries": 30
@@ -14072,20 +14070,26 @@
      "pokemon": "Noctowl",
      "variant": null,
      "region": null,
-     "tcg_card": null,
-     "image_url": null,
-     "card_id": null,
+     "tcg_card": "Noctowl",
+     "image_url": "https://assets.tcgdex.net/en/sm/sm11/166/high.webp",
+     "card_id": "sm11-166",
      "dex": 164,
-     "owned": false,
+     "owned": true,
      "price_usd": null,
      "price_eur": null,
      "price_eur_holo": null,
      "prices": {},
-     "finishes": [],
+     "finishes": [
+      "normal",
+      "reverse-holofoil"
+     ],
      "price_source": "none",
-     "price_note": null,
+     "price_note": "dex-import-no-price",
      "form_sprite_url": null,
-     "finishes_owned": {}
+     "finishes_owned": {
+      "reverse-holofoil": true
+     },
+     "dex_synced": true
     },
     {
      "id": "Alphabet::646",
@@ -16800,20 +16804,26 @@
      "pokemon": "Rockruff",
      "variant": null,
      "region": null,
-     "tcg_card": null,
-     "image_url": null,
-     "card_id": null,
+     "tcg_card": "Rockruff",
+     "image_url": "https://assets.tcgdex.net/en/sm/sm2/73/high.webp",
+     "card_id": "sm2-73",
      "dex": 744,
-     "owned": false,
+     "owned": true,
      "price_usd": null,
      "price_eur": null,
      "price_eur_holo": null,
      "prices": {},
-     "finishes": [],
+     "finishes": [
+      "normal",
+      "reverse-holofoil"
+     ],
      "price_source": "none",
-     "price_note": null,
+     "price_note": "dex-import-no-price",
      "form_sprite_url": null,
-     "finishes_owned": {}
+     "finishes_owned": {
+      "reverse-holofoil": true
+     },
+     "dex_synced": true
     },
     {
      "id": "Alphabet::770",
@@ -23286,7 +23296,7 @@
    ],
    "counts": {
     "total": 1057,
-    "owned": 1029
+    "owned": 1031
    }
   },
   "park": {
@@ -84089,5 +84099,13 @@
   "applied": "2026-12-07",
   "rows": 2903,
   "note": "Owned state synced from Joseph Dex collection. Entries not in Dex keep prior state."
+ },
+ "registration_fix": {
+  "version": 7,
+  "fixed": [
+   "Alphabet::645",
+   "Alphabet::769"
+  ],
+  "note": "v7 audit: Noctowl + Rockruff owned via TCG Cards/Dex but Alphabet said need; Alphabet entries upgraded to owned. Applied once on version change (need->owned only)."
  }
 }

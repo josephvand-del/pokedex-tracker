@@ -1,5 +1,5 @@
-/* Pokedex Tracker v6 service worker */
-var CACHE = 'pokedex-tracker-v6';
+/* Pokedex Tracker v7 service worker */
+var CACHE = 'pokedex-tracker-v7';
 var SHELL = [
   './',
   'index.html',

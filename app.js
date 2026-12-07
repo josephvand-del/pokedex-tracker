@@ -30,7 +30,7 @@ var LS_CACHE = 'pokedex-tracker-cards-v1';
 var LS_THEME = 'pokedex-tracker-theme';
 var CARD_CACHE_TTL = 24 * 3600 * 1000;
 var CARD_CACHE_MAX = 600;
-var APP_VERSION = 6;
+var APP_VERSION = 7;
 
 var SPECIES = [];
 var NEEDS_REVIEW = [];
@@ -291,15 +291,23 @@ function loadState(collection) {
   /* v6 Dex import: Dex is the source of truth for what Joseph owns. The
      normal merge lets localStorage win for owned, which would hide the
      import on his phone (his stored toggles predate it). So when the stored
-     state predates this app version AND the fresh import carries a
+     state predates the Dex import version AND the fresh import carries a
      dex_import marker, re-seed owned state from the fresh import — but
      ONLY for entries the import synced (dex_synced: true). Entries Dex
      does not cover keep Joseph's stored toggles, and cards he added in the
      app (stored entries not in fresh) are appended below, untouched. The
-     re-seed runs once: after it, state.version is APP_VERSION, so the next
-     load takes the normal path. */
+     re-seed runs only while the stored state predates the import version
+     (stored.version < dex_import.version), so a later app version does
+     NOT re-run it and revert toggles he made after the import. */
   var dexReseed = !!(collection.dex_import && collection.dex_import.version &&
-    stored.version !== APP_VERSION);
+    stored.version < collection.dex_import.version);
+  /* Snapshot the fresh owned state BEFORE the merge below mutates `fresh`
+     in place (its map callback overwrites e.owned / e.finishes_owned from
+     stored). The v7 registration fix needs the ORIGINAL fresh owned state. */
+  var freshOwned = {};
+  fresh.forEach(function (e) {
+    if (e.owned) freshOwned[e.id] = Object.assign({}, e.finishes_owned || {});
+  });
   var merged = fresh.map(function (e) {
     var s = byId[e.id];
     if (s && s.pokemon && e.pokemon && s.pokemon !== e.pokemon) s = null;
@@ -328,6 +336,35 @@ function loadState(collection) {
   stored.entries.forEach(function (s) {
     if (!freshIds[s.id]) merged.push(normalizeEntry(s)); // cards he added in the app
   });
+  /* v7 registration fix: the v6 Dex import put owned cards in TCG Cards
+     without marking the Alphabet base entry, so Noctowl and Rockruff
+     showed as need even though he owns both. The shipped data now has
+     their Alphabet entries owned, but a stored state predating v7 still
+     has them as need — and the normal merge lets stored owned win. So on
+     a version change, upgrade the Alphabet entries listed in
+     collection.registration_fix to the fresh owned state. Only upgrades
+     (need -> owned), never downgrades, so no stored toggle is ever lost. */
+  if (collection.registration_fix && collection.registration_fix.fixed &&
+      stored.version !== APP_VERSION) {
+    var mergedById = {};
+    merged.forEach(function (e) { mergedById[e.id] = e; });
+    collection.registration_fix.fixed.forEach(function (id) {
+      var m = mergedById[id];
+      var fo = freshOwned[id];
+      if (m && fo && !m.owned) {
+        m.owned = true;
+        m.finishes_owned = Object.assign({}, fo);
+        if (!Object.keys(m.finishes_owned).length) {
+          var f = null;
+          fresh.forEach(function (e) { if (e.id === id) f = e; });
+          if (f && f.finishes && f.finishes.length) {
+            m.finishes_owned = {};
+            m.finishes_owned[f.finishes[0]] = true;
+          }
+        }
+      }
+    });
+  }
   state = { version: APP_VERSION, mergedAt: new Date().toISOString(), entries: merged };
   saveState();
 }
@@ -388,10 +425,23 @@ function alphabetBase() {
   });
   return map;
 }
+/* Registration derives from the WHOLE collection (v7 fix): a species is
+   registered if ANY entry with that dex is owned, in any tab — not only
+   the Alphabet base entry. (v6 put Dex-owned cards in TCG Cards without
+   marking the Alphabet entry, so Noctowl and Rockruff showed as need
+   even though he owns both.) */
+function ownedDexSet() {
+  var set = {};
+  state.entries.forEach(function (e) {
+    if (e.owned && e.dex >= 1 && e.dex <= 1025) set[e.dex] = true;
+  });
+  return set;
+}
+function speciesRegistered(dex) {
+  return !!ownedDexSet()[dex];
+}
 function speciesOwnedCount() {
-  var base = alphabetBase(), n = 0;
-  Object.keys(base).forEach(function (d) { if (base[d].owned) n++; });
-  return n;
+  return Object.keys(ownedDexSet()).length;
 }
 /* Collection value = sum of the market prices of the finishes actually owned. */
 function collectionValue() {
@@ -715,9 +765,9 @@ function updateCardSearchRow() {
 
 function filteredSpecies() {
   var q = query.trim().toLowerCase();
-  var base = alphabetBase();
+  var ownedDex = ownedDexSet();
   return SPECIES.filter(function (s) {
-    var owned = base[s.id] ? base[s.id].owned : false;
+    var owned = !!ownedDex[s.id];
     if (filter === 'owned' && !owned) return false;
     if (filter === 'need' && owned) return false;
     if (!q) return true;
@@ -736,7 +786,7 @@ function filteredSpecies() {
    stays top-left so owned vs need is still visible at a glance. */
 function renderHome(view) {
   var list = filteredSpecies();
-  var base = alphabetBase();
+  var ownedDex = ownedDexSet();
   var reg = speciesOwnedCount();
   var comp = completedCount();
   var mast = masteredCount();
@@ -774,7 +824,7 @@ function renderHome(view) {
       if (!inGen.length) return;
       html += '<h2 class="gen-title">' + g.name + '</h2><div class="grid">';
       inGen.forEach(function (s) {
-        var owned = base[s.id] ? base[s.id].owned : false;
+        var owned = !!ownedDex[s.id];
         var tint = s.types && s.types[0] ? s.types[0] : 'normal';
         html += '<div class="species-card tint-' + tint + (owned ? ' owned' : '') + '" data-dex="' + s.id + '" role="button" tabindex="0">' +
           '<span class="species-dex-num">#' + String(s.id).padStart(4, '0') + '</span>' +
@@ -1413,7 +1463,6 @@ function openDetail(dex) {
   var modal = $('#detailModal'), body = $('#detailBody');
   modal.classList.remove('hidden');
   document.body.style.overflow = 'hidden';
-  var base = alphabetBase()[dex];
   var favs = getFavs();
   var isFav = !!favs[dex];
   var html = '<div class="detail-top">' +
@@ -1429,7 +1478,7 @@ function openDetail(dex) {
     '<button class="dtab" data-dtab="split">Split</button></div>' +
     '<div class="detail-dexline">#' + String(dex).padStart(4, '0') + ' · ' +
     s.types.map(function (t) { return '<span class="type-badge type-' + t + '">' + t + '</span>'; }).join(' ') +
-    (base ? ' · ' + (base.owned ? '✓ Registered in your Pokédex' : '○ Not registered yet') : '') + '</div>' +
+    (speciesRegistered(dex) ? ' · ✓ Registered in your Pokédex' : ' · ○ Not registered yet') + '</div>' +
     '<div id="detailStats"><p class="loading">Loading cards…</p></div>' +
     '<div id="tcgList"><p class="loading">Loading cards from TCGdex…</p></div>';
   var variants = state.entries.filter(function (e) {
