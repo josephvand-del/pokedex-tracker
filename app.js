@@ -30,7 +30,7 @@ var LS_CACHE = 'pokedex-tracker-cards-v1';
 var LS_THEME = 'pokedex-tracker-theme';
 var CARD_CACHE_TTL = 24 * 3600 * 1000;
 var CARD_CACHE_MAX = 600;
-var APP_VERSION = 5;
+var APP_VERSION = 6;
 
 var SPECIES = [];
 var NEEDS_REVIEW = [];
@@ -52,19 +52,28 @@ var FINISH_LABELS = {
   'pokeball-pattern': 'Poké Ball pattern',
   'masterball-pattern': 'Master Ball pattern',
   'cardmarket': 'Cardmarket avg',
-  'cardmarket-holo': 'Cardmarket holo avg'
+  'cardmarket-holo': 'Cardmarket holo avg',
+  'cosmos-holo': 'Cosmos holo',
+  'quickball-pattern': 'Quick Ball pattern',
+  'loveball-pattern': 'Love Ball pattern',
+  '30th-anniversary': '30th Anniversary',
+  'trick-or-trade-2024': 'Trick or Trade 2024'
 };
 var FINISH_ORDER = ['normal', 'holofoil', 'reverse-holofoil', '1st-edition-holofoil',
   'unlimited-holofoil', 'pokeball-pattern', 'masterball-pattern',
-  '1st-edition', 'unlimited', 'cardmarket', 'cardmarket-holo'];
+  'cosmos-holo', 'quickball-pattern', 'loveball-pattern',
+  '1st-edition', 'unlimited', 'cardmarket', 'cardmarket-holo',
+  '30th-anniversary', 'trick-or-trade-2024'];
 /* Short badge codes for the finish pill on a card tile (Dex shows "N
    Normal", "R⁺ Reverse Holo", …). */
 var FINISH_BADGE = {
   'normal': 'N', 'holofoil': 'H', 'reverse-holofoil': 'R⁺',
   '1st-edition-holofoil': '1H', 'unlimited-holofoil': 'UH',
   'pokeball-pattern': 'PB', 'masterball-pattern': 'MB',
+  'cosmos-holo': 'CH', 'quickball-pattern': 'QB', 'loveball-pattern': 'LB',
   '1st-edition': '1', 'unlimited': 'U',
-  'cardmarket': 'CM', 'cardmarket-holo': 'CMH'
+  'cardmarket': 'CM', 'cardmarket-holo': 'CMH',
+  '30th-anniversary': '30', 'trick-or-trade-2024': 'TT'
 };
 function finishBadgeCode(k) {
   if (FINISH_BADGE[k]) return FINISH_BADGE[k];
@@ -87,7 +96,11 @@ var FINISH_OVERLAY = {
   'unlimited-holofoil': 'unlimited-holofoil',
   'pokeball-pattern': 'pokeball-pattern',
   'masterball-pattern': 'masterball-pattern',
-  '1st-edition': '1st-edition', 'cardmarket-holo': 'cardmarket-holo'
+  'cosmos-holo': 'cosmos-holo',
+  'quickball-pattern': 'quickball-pattern',
+  'loveball-pattern': 'loveball-pattern',
+  'trick-or-trade-2024': 'reverse-holofoil',
+  'cardmarket-holo': 'cardmarket-holo'
 };
 function finishOverlayHtml(key) {
   var cls = FINISH_OVERLAY[key];
@@ -275,12 +288,33 @@ function loadState(collection) {
   });
   var freshIds = {};
   fresh.forEach(function (e) { freshIds[e.id] = true; });
+  /* v6 Dex import: Dex is the source of truth for what Joseph owns. The
+     normal merge lets localStorage win for owned, which would hide the
+     import on his phone (his stored toggles predate it). So when the stored
+     state predates this app version AND the fresh import carries a
+     dex_import marker, re-seed owned state from the fresh import — but
+     ONLY for entries the import synced (dex_synced: true). Entries Dex
+     does not cover keep Joseph's stored toggles, and cards he added in the
+     app (stored entries not in fresh) are appended below, untouched. The
+     re-seed runs once: after it, state.version is APP_VERSION, so the next
+     load takes the normal path. */
+  var dexReseed = !!(collection.dex_import && collection.dex_import.version &&
+    stored.version !== APP_VERSION);
   var merged = fresh.map(function (e) {
     var s = byId[e.id];
     if (s && s.pokemon && e.pokemon && s.pokemon !== e.pokemon) s = null;
     if (!s) s = byContent[(e.tab || '') + '|' + (e.pokemon || '') + '|' + (e.variant || '')];
     if (!s) s = byId[e.id];
     if (!s) return e;
+    if (dexReseed && e.dex_synced) {
+      /* Fresh (Dex) owned state wins for this entry. */
+      if (!e.owned) e.finishes_owned = {};
+      if (e.owned && e.finishes && e.finishes.length && !Object.keys(e.finishes_owned).length) {
+        e.finishes_owned = {};
+        e.finishes_owned[e.finishes[0]] = true;
+      }
+      return e;
+    }
     e.owned = !!s.owned;
     if (s.finishes_owned && typeof s.finishes_owned === 'object') e.finishes_owned = s.finishes_owned;
     else e.finishes_owned = {};
