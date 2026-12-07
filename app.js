@@ -30,7 +30,7 @@ var LS_CACHE = 'pokedex-tracker-cards-v1';
 var LS_THEME = 'pokedex-tracker-theme';
 var CARD_CACHE_TTL = 24 * 3600 * 1000;
 var CARD_CACHE_MAX = 600;
-var APP_VERSION = 10;
+var APP_VERSION = 11;
 
 var SPECIES = [];
 var NEEDS_REVIEW = [];
@@ -167,6 +167,26 @@ function holoMaskFor(cardId, finishKey) {
   var byFin = HOLO_MASKS[cardId] || HOLO_MASKS[normalizeCardId(cardId)];
   if (!byFin) return null;
   return byFin[finishKey] || null;
+}
+/* v11: the finish a tile / card detail DISPLAYS. The tile image shows the
+   holo pattern for the display finish, so prefer a finish that actually
+   has a real mask: an owned finish with a mask first, else the first
+   finish (in FINISH_ORDER) with a mask, else the first owned finish,
+   else the first finish. Before v11 the display finish was the first
+   owned finish (or the first finish) — and since FINISH_ORDER puts
+   'normal' first, almost every tile displayed Normal and never showed
+   a holo pattern even when the card had (and Joseph owned) a reverse
+   holo. That is why the pattern was missing in "a TON of places":
+   the mask machinery worked (holoMaskHtml returns a real mask for
+   me01-001 / sv03.5-001 / swsh1-108 reverse holo), but the tile never
+   asked for it because its badge finish was Normal. */
+function displayFinish(d, ownedFins, pr) {
+  var list = (pr && pr.list) || [];
+  var i, f;
+  for (i = 0; i < list.length; i++) { f = list[i]; if (ownedFins[f.key] && holoMaskFor(d.id, f.key)) return f; }
+  for (i = 0; i < list.length; i++) { f = list[i]; if (holoMaskFor(d.id, f.key)) return f; }
+  for (i = 0; i < list.length; i++) { if (ownedFins[list[i].key]) return list[i]; }
+  return list[0] || null;
 }
 function holoSheenClass(foilType) {
   if (foilType === 'FLAT_SILVER' || foilType === 'CRACKED_ICE') return 'holo-sheen-silver';
@@ -1338,12 +1358,10 @@ function cardGridHtml(cards, dex) {
       }).join('') + '</div>';
     }
     // Dex-style finish badge overlapping the bottom of the image (the
-    // primary finish — an owned one if there is one), and a white
+    // display finish — v11: prefers a finish with a real holo mask, so
+    // the tile shows the pattern when the card has one), and a white
     // checkmark over owned cards.
-    var badgeFin = null;
-    if (pr.list.length) {
-      badgeFin = pr.list.filter(function (f) { return ownedFins[f.key]; })[0] || pr.list[0];
-    }
+    var badgeFin = displayFinish(d, ownedFins, pr);
     var badgeHtml = badgeFin
       ? '<span class="finish-badge">' + esc(finishBadgeCode(badgeFin.key)) + ' ' + esc(badgeFin.label) + '</span>'
       : '';
@@ -1461,10 +1479,9 @@ function updateTileCard(cardEl, d, dex) {
   var existing = entryForCard(d.id);
   var ownedFins = (existing && existing.finishes_owned) || {};
   var pr = priceFromDetail(d);
-  var badgeFin = null;
-  if (pr.list.length) {
-    badgeFin = pr.list.filter(function (f) { return ownedFins[f.key]; })[0] || pr.list[0];
-  }
+  // v11: the badge / mask / toggle all follow the display finish
+  // (prefers a finish with a real holo mask — see displayFinish).
+  var badgeFin = displayFinish(d, ownedFins, pr);
   var badge = cardEl.querySelector('.finish-badge');
   if (badge) {
     if (badgeFin) {
@@ -1545,14 +1562,10 @@ function saveFavs(f) {
 
 /* ---------- detail modal (species, Dex-style) ----------
    Header: back arrow, name, heart (favorite, stored), menu (opens the
-   drawer). Then the tab row (language flag + Card / Cameo / Grid /
-   Split), a stats card (Complete Set X of Y + % ring, Master Set and
-   Additional bars), and the card grid. The tabs are real:
-   - Card: the full card tiles.
-   - Cameo: cards where this Pokemon appears but is not the named
-     subject (the card name does not start with the species name).
-   - Grid: the same cards in a compact, denser grid.
-   - Split: the cards split into "In your collection" / "Still to find".
+   drawer). Then a stats card (Complete Set X of Y + % ring, Master Set
+   and Additional bars), a sort dropdown, and the card grid.
+   v11: grid only — the Card / Cameo / Grid / Split tabs are gone
+   (Joseph: "Just have it be grid view"). No tab bar, no view switching.
    Tracked variants from the import stay below the card grid. */
 function detailStatsHtml(s, cards, dex) {
   var total = cards.length;
@@ -1635,11 +1648,6 @@ function openDetail(dex) {
     '<button class="icon-btn detail-heart' + (isFav ? ' fav' : '') + '" id="detailFav" aria-label="Favorite">' + (isFav ? '♥' : '♡') + '</button>' +
     '<button class="icon-btn detail-menu" id="detailMenu" aria-label="Menu">⋮</button>' +
     '</div>' +
-    '<div class="detail-tabs"><span class="lang-badge" title="English (US)">🇺🇸</span>' +
-    '<button class="dtab active" data-dtab="card">Card</button>' +
-    '<button class="dtab" data-dtab="cameo">Cameo</button>' +
-    '<button class="dtab" data-dtab="grid">Grid</button>' +
-    '<button class="dtab" data-dtab="split">Split</button></div>' +
     '<div class="detail-dexline">#' + String(dex).padStart(4, '0') + ' · ' +
     s.types.map(function (t) { return '<span class="type-badge type-' + t + '">' + t + '</span>'; }).join(' ') +
     (speciesRegistered(dex) ? ' · ✓ Registered in your Pokédex' : ' · ○ Not registered yet') + '</div>' +
@@ -1667,7 +1675,9 @@ function openDetail(dex) {
   });
   var menu = $('#detailMenu');
   if (menu) menu.addEventListener('click', function () { openDrawer(); });
-  var activeTab = 'card';
+  // v11: grid only — the Card / Cameo / Grid / Split tabs are gone
+  // (Joseph: "Just have it be grid view"). The detail is always the
+  // compact card grid, with the sort dropdown above it.
   var fetched = null;
   // v10: card sort. Default Cheapest to Most Expensive (see top-level
   // sortDetailCards / sortBarHtml).
@@ -1682,39 +1692,8 @@ function openDetail(dex) {
   function renderDetailGrid() {
     var list = $('#tcgList');
     if (!list || !fetched) return;
-    var note = '';
-    if (activeTab === 'cameo') {
-      var cameo = fetched.filter(function (d) {
-        return d.name.toLowerCase().indexOf(s.display.toLowerCase()) !== 0;
-      });
-      if (!cameo.length) {
-        list.innerHTML = '<p class="empty-note">No cameo cards found for ' + esc(s.display) + ' — every card here names it as the subject.</p>';
-        return;
-      }
-      cameo = sortDetailCards(cameo, sortMode);
-      list.innerHTML = sortBarHtml(sortMode) + cardGridHtml(cameo, dex) +
-        '<p class="view-sub" style="margin-top:10px">' + cameo.length + ' cameo cards · tap a card for its finishes and prices · prices: TCGplayer market USD, Cardmarket avg EUR.</p>';
-      bindSortBar(list);
-      bindCardGrid(list, dex, cameo);
-      return;
-    }
-    if (activeTab === 'split') {
-      var ownedCards = fetched.filter(function (d) { var e = entryForCard(d.id); return e && e.owned; });
-      var needCards = fetched.filter(function (d) { var e = entryForCard(d.id); return !(e && e.owned); });
-      ownedCards = sortDetailCards(ownedCards, sortMode);
-      needCards = sortDetailCards(needCards, sortMode);
-      var h = '';
-      if (ownedCards.length) h += '<div class="detail-sec">In your collection (' + ownedCards.length + ')</div>' + cardGridHtml(ownedCards, dex);
-      if (needCards.length) h += '<div class="detail-sec">Still to find (' + needCards.length + ')</div>' + cardGridHtml(needCards, dex);
-      if (!h) h = '<p class="empty-note">No cards.</p>';
-      list.innerHTML = sortBarHtml(sortMode) + h + '<p class="view-sub" style="margin-top:10px">Prices: TCGplayer market USD, Cardmarket avg EUR.</p>';
-      bindSortBar(list);
-      bindCardGrid(list, dex, fetched);
-      return;
-    }
     var sortedFetched = sortDetailCards(fetched, sortMode);
-    var gridHtml = cardGridHtml(sortedFetched, dex);
-    if (activeTab === 'grid') gridHtml = gridHtml.replace('<div class="card-grid">', '<div class="card-grid compact">');
+    var gridHtml = cardGridHtml(sortedFetched, dex).replace('<div class="card-grid">', '<div class="card-grid compact">');
     list.innerHTML = sortBarHtml(sortMode) + gridHtml +
       '<p class="view-sub" style="margin-top:10px">' + fetched.length + ' cards · tap a card for its finishes and prices · prices: TCGplayer market USD, Cardmarket avg EUR.</p>';
     bindSortBar(list);
@@ -1732,13 +1711,6 @@ function openDetail(dex) {
     renderDetailGrid();
     if (sheet) sheet.scrollTop = st;
   };
-  body.querySelectorAll('.dtab').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      activeTab = btn.getAttribute('data-dtab');
-      body.querySelectorAll('.dtab').forEach(function (b) { b.classList.toggle('active', b === btn); });
-      renderDetailGrid();
-    });
-  });
   fetchSpeciesCards(s).then(function (cards) {
     var list = $('#tcgList');
     if (!list) return;
@@ -1828,21 +1800,26 @@ function closeFinishPicker() {
    token; PokemonTCG.io needs a key), so the two sources plus their
    ranges are the price options. Ownership is per finish (0 or 1), so
    the stepper shows 0/1 and -/+ toggles it. */
+/* v11: the open card detail (if any) — so the masks-load callback can
+   re-render it when the index arrives. Before v11 only the species
+   detail grid re-rendered on masks load; a card detail opened before
+   the 1 MB masks JSON finished loading stayed mask-less forever. */
+var cardDetailOpen = null;
 function openCardDetail(d, entry, dex) {
   var modal = $('#cardModal'), body = $('#cardBody');
   if (!modal || !body) return;
   modal.classList.remove('hidden');
   document.body.style.overflow = 'hidden';
   var pr = priceFromDetail(d);
-  var key = null;
-  if (entry && entry.finishes_owned) {
-    var ownedKeys = Object.keys(entry.finishes_owned).filter(function (k) { return entry.finishes_owned[k]; });
-    if (ownedKeys.length) key = ownedKeys[0];
-  }
-  if (!key && pr.list.length) key = pr.list[0].key;
+  // v11: open on the display finish (prefers a finish with a real holo
+  // mask), so the detail shows the same pattern as the tile it came from.
+  var disp = displayFinish(d, (entry && entry.finishes_owned) || {}, pr);
+  var key = disp ? disp.key : (pr.list.length ? pr.list[0].key : null);
+  cardDetailOpen = { d: d, dex: dex, key: key };
   renderCardDetail(d, entry, dex, key);
 }
 function closeCardDetail() {
+  cardDetailOpen = null;
   var m = $('#cardModal');
   if (m) m.classList.add('hidden');
   document.body.style.overflow = '';
@@ -1867,6 +1844,8 @@ function renderCardDetail(d, entry, dex, finishKey) {
   var f = null;
   pr.list.forEach(function (x) { if (x.key === finishKey) f = x; });
   if (!f && pr.list.length) { f = pr.list[0]; finishKey = f.key; }
+  // v11: keep the tracked open-card key current (variant changes).
+  if (cardDetailOpen && cardDetailOpen.d && cardDetailOpen.d.id === d.id) cardDetailOpen.key = finishKey;
   var owned = !!(entry && entry.finishes_owned && entry.finishes_owned[finishKey]);
   var qty = owned ? 1 : 0;
   var cm = cardMarketForFinish(d, finishKey);
@@ -2309,11 +2288,26 @@ function init() {
   // rendered before it lands would otherwise never show a mask (the v9
   // load race — especially on LTE). Refresh the open detail view and
   // the main grid so masks appear as soon as the index arrives.
-  loadJson('data/holo-masks.json').then(function (m) {
-    if (m && m.cards) HOLO_MASKS = m.cards;
-    if (typeof detailRefresh === 'function') detailRefresh();
-    if (typeof render === 'function' && SPECIES && SPECIES.length) render();
-  }).catch(function () { HOLO_MASKS = {}; });
+  // v11: retry once on failure (a 1 MB fetch on LTE can drop), and also
+  // re-render an open card detail modal — before v11 only the species
+  // detail grid re-rendered, so a card detail opened before the index
+  // arrived stayed mask-less even after it loaded.
+  (function loadMasks(retried) {
+    loadJson('data/holo-masks.json').then(function (m) {
+      if (m && m.cards) HOLO_MASKS = m.cards;
+      if (typeof detailRefresh === 'function') detailRefresh();
+      if (typeof render === 'function' && SPECIES && SPECIES.length) render();
+      if (cardDetailOpen) {
+        renderCardDetail(cardDetailOpen.d, entryForCard(cardDetailOpen.d.id), cardDetailOpen.dex, cardDetailOpen.key);
+      }
+    }).catch(function () {
+      if (!retried) {
+        setTimeout(function () { loadMasks(true); }, 1500);
+      } else {
+        HOLO_MASKS = {};
+      }
+    });
+  })(false);
 
   Promise.all([loadJson('data/species.json'), loadJson('data/collection.json')]).then(function (res) {
     SPECIES = res[0];

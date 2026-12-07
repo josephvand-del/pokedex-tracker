@@ -444,18 +444,11 @@ input { font-family: inherit; }
   color: var(--owned); font-size: 13px; font-weight: 800;
 }
 
-/* Detail modal (Dex): top row, tabs, stats */
+/* Detail modal (Dex): top row, stats */
 .detail-top { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
 .detail-top .icon-btn { background: var(--surface2); color: var(--text); }
 .detail-name { flex: 1; margin: 0; font-size: 22px; min-width: 0; }
 .detail-heart.fav { color: var(--accent); }
-.detail-tabs { display: flex; align-items: center; gap: 6px; margin: 10px 0; }
-.lang-badge { font-size: 18px; flex: none; }
-.dtab {
-  border: 1px solid var(--border); background: var(--surface); color: var(--text);
-  padding: 7px 14px; border-radius: 999px; font-size: 14px; font-weight: 600;
-}
-.dtab.active { background: var(--text); color: var(--bg); border-color: var(--text); }
 .detail-dexline { color: var(--muted); font-size: 14px; margin-bottom: 10px; }
 .detail-stats { margin-bottom: 12px; }
 
