@@ -234,10 +234,10 @@ check('Regional Forms row 4 Articuno card = Galarian Articuno V',
   ctx('entryById("Regional Forms::4") && entryById("Regional Forms::4").tcg_card'));
 
 // 5. Price coverage (audit fixes)
-check('entries with a card = 918 (was 855 in v2)',
-  fileEntries.filter(e => e.card_id).length === 918, fileEntries.filter(e => e.card_id).length);
-check('entries with a price = 707 (was 655 in v2)',
-  fileEntries.filter(e => e.price_usd != null || e.price_eur != null).length === 707,
+check('entries with a card = 920 (was 918 before item 10)',
+  fileEntries.filter(e => e.card_id).length === 920, fileEntries.filter(e => e.card_id).length);
+check('entries with a price = 711 (was 707 before item 10)',
+  fileEntries.filter(e => e.price_usd != null || e.price_eur != null).length === 711,
   fileEntries.filter(e => e.price_usd != null || e.price_eur != null).length);
 check('swsh4.5sv rewrite: Alcremie card_id = swsh4.5sv-SV058',
   ctx('entryById("Radiant Shiny::3").card_id') === 'swsh4.5sv-SV058',
@@ -608,6 +608,33 @@ check('cardGridHtml shows the reverse holo finish inline with its price and a to
 check('cardImageUrl falls back to the swsh12.5 asset folder for swsh12.5gg cards',
   ctx('cardImageUrl({ id: "swsh12.5gg-GG45", image: null })') === 'https://assets.tcgdex.net/en/swsh/swsh12.5/GG45/high.webp',
   ctx('cardImageUrl({ id: "swsh12.5gg-GG45", image: null })'));
+
+
+// 26. Item 10: IMAGE-formula merge — the sheet's linked print wins (Mega/Gigantamax),
+// and the two imageless Radiant Shiny rows resolve to their Radiant cards.
+check('item 10: Mega print corrections — the sheet IMAGE print replaces the name-search fallback',
+  ctx('entryById("Mega / Gigantamax::16").card_id') === 'xy12-22' &&   // Blastoise: Generations g1-18 -> XY Evolutions
+  ctx('entryById("Mega / Gigantamax::30").card_id') === 'me02.5-022' && // Charizard Y: TCG Pocket B1a-014 -> Mega Evolution set
+  ctx('entryById("Mega / Gigantamax::92").card_id') === 'me02-084' &&   // Lopunny: TCG Pocket B1a-042 -> Mega Evolution set
+  ctx('entryById("Mega / Gigantamax::42").card_id') === 'swshp-SWSH267' && // Deoxys VMAX: Galarian Gallery -> SWSH promo
+  ctx('entryById("Mega / Gigantamax::108").card_id') === 'swsh1-80' &&  // Morpeko VMAX: Shining Fates -> base set
+  ctx('entryById("Mega / Gigantamax::114").card_id') === 'swsh7-111' && // Rayquaza VMAX: Crown Zenith -> Evolving Skies
+  ctx('entryById("Mega / Gigantamax::149").card_id') === 'swshp-SWSH264'); // Zeraora VMAX: Crown Zenith -> SWSH promo
+check('item 10: the corrected prints carry a real price (the two Pocket cards had none)',
+  ctx('entryById("Mega / Gigantamax::30").price_usd') === 5.99 &&
+  ctx('entryById("Mega / Gigantamax::92").price_usd') === 0.65);
+check('item 10: Radiant Shiny is now fully imaged — Charjabug and Jirachi got their Radiant cards',
+  ctx('entryById("Radiant Shiny::26").card_id') === 'swsh12.5-051' &&
+  ctx('entryById("Radiant Shiny::26").tcg_card') === 'Radiant Charjabug' &&
+  ctx('entryById("Radiant Shiny::98").card_id') === 'swsh12-120' &&
+  ctx('entryById("Radiant Shiny::98").tcg_card') === 'Radiant Jirachi' &&
+  ctx('entryById("Radiant Shiny::26").image_url') != null &&
+  ctx('entryById("Radiant Shiny::98").image_url') != null &&
+  ctx('state.entries.filter(e => e.tab === "Radiant Shiny" && !e.card_id).length') === 0);
+check('item 10: the two Radiant cards are owned, so their holofoil finish is seeded owned',
+  ctx('entryById("Radiant Shiny::26").owned') === true &&
+  ctx('entryById("Radiant Shiny::98").owned') === true &&
+  ctx('entryById("Radiant Shiny::26").finishes_owned.holofoil') === true);
 
 console.log(failures.length === 0 ? '\nALL PASS' : '\nFAILURES: ' + failures.join(', '));
 process.exit(failures.length === 0 ? 0 : 1);

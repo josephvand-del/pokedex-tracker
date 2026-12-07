@@ -40146,20 +40146,26 @@
           "pokemon": "Charjabug",
           "variant": "shiny",
           "region": null,
-          "tcg_card": null,
-          "image_url": null,
-          "card_id": null,
+          "tcg_card": "Radiant Charjabug",
+          "image_url": "https://assets.tcgdex.net/en/swsh/swsh12.5/051/high.webp",
+          "card_id": "swsh12.5-051",
           "dex": 737,
           "owned": true,
-          "price_usd": null,
-          "price_eur": null,
+          "price_usd": 0.47,
+          "price_eur": 0.54,
           "price_eur_holo": null,
-          "prices": {},
-          "finishes": [],
-          "price_source": "none",
+          "prices": {
+            "holofoil": 0.47
+          },
+          "finishes": [
+            "holofoil"
+          ],
+          "price_source": "tcgplayer",
           "price_note": null,
           "form_sprite_url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/shiny/737.png",
-          "finishes_owned": {}
+          "finishes_owned": {
+            "holofoil": true
+          }
         },
         {
           "id": "Radiant Shiny::27",
@@ -41852,20 +41858,26 @@
           "pokemon": "Jirachi",
           "variant": "radiant",
           "region": null,
-          "tcg_card": null,
-          "image_url": null,
-          "card_id": null,
+          "tcg_card": "Radiant Jirachi",
+          "image_url": "https://assets.tcgdex.net/en/swsh/swsh12/120/high.webp",
+          "card_id": "swsh12-120",
           "dex": 385,
           "owned": true,
-          "price_usd": null,
-          "price_eur": null,
+          "price_usd": 2.68,
+          "price_eur": 1.58,
           "price_eur_holo": null,
-          "prices": {},
-          "finishes": [],
-          "price_source": "none",
+          "prices": {
+            "holofoil": 2.68
+          },
+          "finishes": [
+            "holofoil"
+          ],
+          "price_source": "tcgplayer",
           "price_note": null,
           "form_sprite_url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/shiny/385.png",
-          "finishes_owned": {}
+          "finishes_owned": {
+            "holofoil": true
+          }
         },
         {
           "id": "Radiant Shiny::99",
@@ -46166,16 +46178,16 @@
           "pokemon": "Blastoise",
           "variant": "Mega",
           "region": null,
-          "tcg_card": "M Blastoise-EX",
-          "image_url": "https://assets.tcgdex.net/en/xy/g1/18/high.webp",
-          "card_id": "g1-18",
+          "tcg_card": "M Blastoise EX",
+          "image_url": "https://assets.tcgdex.net/en/xy/xy12/22/high.webp",
+          "card_id": "xy12-22",
           "dex": 9,
           "owned": false,
-          "price_usd": 31.22,
+          "price_usd": 21.84,
           "price_eur": null,
           "price_eur_holo": null,
           "prices": {
-            "holofoil": 31.22
+            "holofoil": 21.84
           },
           "finishes": [
             "holofoil"
@@ -46293,17 +46305,21 @@
           "variant": "Mega",
           "region": null,
           "tcg_card": "Mega Charizard Y ex",
-          "image_url": "https://assets.tcgdex.net/en/tcgp/B1a/014/high.webp",
-          "card_id": "B1a-014",
+          "image_url": "https://assets.tcgdex.net/en/me/me02.5/022/high.webp",
+          "card_id": "me02.5-022",
           "dex": 6,
           "owned": false,
-          "price_usd": null,
-          "price_eur": null,
+          "price_usd": 5.99,
+          "price_eur": 4.86,
           "price_eur_holo": null,
-          "prices": {},
-          "finishes": [],
-          "price_source": "none",
-          "price_note": "pocket",
+          "prices": {
+            "holofoil": 5.99
+          },
+          "finishes": [
+            "holofoil"
+          ],
+          "price_source": "tcgplayer",
+          "price_note": null,
           "form_sprite_url": null,
           "finishes_owned": {}
         },
@@ -46987,17 +47003,21 @@
           "variant": "Mega",
           "region": null,
           "tcg_card": "Mega Lopunny ex",
-          "image_url": "https://assets.tcgdex.net/en/tcgp/B1a/042/high.webp",
-          "card_id": "B1a-042",
+          "image_url": "https://assets.tcgdex.net/en/me/me02/084/high.webp",
+          "card_id": "me02-084",
           "dex": 428,
           "owned": false,
-          "price_usd": null,
-          "price_eur": null,
+          "price_usd": 0.65,
+          "price_eur": 0.58,
           "price_eur_holo": null,
-          "prices": {},
-          "finishes": [],
-          "price_source": "none",
-          "price_note": "pocket",
+          "prices": {
+            "holofoil": 0.65
+          },
+          "finishes": [
+            "holofoil"
+          ],
+          "price_source": "tcgplayer",
+          "price_note": null,
           "form_sprite_url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10088.png",
           "finishes_owned": {}
         },
@@ -48206,18 +48226,20 @@
           "variant": "Gigantamax",
           "region": null,
           "tcg_card": "Deoxys VMAX",
-          "image_url": "https://assets.tcgdex.net/en/swsh/swsh12.5/GG45/high.webp",
-          "card_id": "swsh12.5gg-GG45",
+          "image_url": "https://assets.tcgdex.net/en/swsh/swshp/SWSH267/high.webp",
+          "card_id": "swshp-SWSH267",
           "dex": 386,
           "owned": false,
-          "price_usd": null,
-          "price_eur": 40.46,
+          "price_usd": 6.9,
+          "price_eur": 3.44,
           "price_eur_holo": null,
-          "prices": {},
+          "prices": {
+            "holofoil": 6.9
+          },
           "finishes": [
-            "cardmarket"
+            "holofoil"
           ],
-          "price_source": "cardmarket",
+          "price_source": "tcgplayer",
           "price_note": null,
           "form_sprite_url": null,
           "finishes_owned": {}
@@ -49116,15 +49138,15 @@
           "variant": "Gigantamax",
           "region": null,
           "tcg_card": "Morpeko VMAX",
-          "image_url": "https://assets.tcgdex.net/en/swsh/swsh4.5/38/high.webp",
-          "card_id": "swsh4.5-38",
+          "image_url": "https://assets.tcgdex.net/en/swsh/swsh1/80/high.webp",
+          "card_id": "swsh1-80",
           "dex": 877,
           "owned": false,
-          "price_usd": 3.96,
-          "price_eur": 2.56,
+          "price_usd": 4.82,
+          "price_eur": 4.17,
           "price_eur_holo": null,
           "prices": {
-            "holofoil": 3.96
+            "holofoil": 4.82
           },
           "finishes": [
             "holofoil"
@@ -49194,15 +49216,15 @@
           "variant": "Gigantamax",
           "region": null,
           "tcg_card": "Rayquaza VMAX",
-          "image_url": "https://assets.tcgdex.net/en/swsh/swsh12.5/101/high.webp",
-          "card_id": "swsh12.5-101",
+          "image_url": "https://assets.tcgdex.net/en/swsh/swsh7/111/high.webp",
+          "card_id": "swsh7-111",
           "dex": 384,
           "owned": false,
-          "price_usd": 11.9,
-          "price_eur": 11.06,
+          "price_usd": 11.93,
+          "price_eur": 11.99,
           "price_eur_holo": null,
           "prices": {
-            "holofoil": 11.9
+            "holofoil": 11.93
           },
           "finishes": [
             "holofoil"
@@ -49740,15 +49762,15 @@
           "variant": "Gigantamax",
           "region": null,
           "tcg_card": "Zeraora VMAX",
-          "image_url": "https://assets.tcgdex.net/en/swsh/swsh12.5/054/high.webp",
-          "card_id": "swsh12.5-054",
+          "image_url": "https://assets.tcgdex.net/en/swsh/swshp/SWSH264/high.webp",
+          "card_id": "swshp-SWSH264",
           "dex": 807,
           "owned": false,
-          "price_usd": 2.92,
-          "price_eur": 3,
+          "price_usd": 5.15,
+          "price_eur": 3.62,
           "price_eur_holo": null,
           "prices": {
-            "holofoil": 2.92
+            "holofoil": 5.15
           },
           "finishes": [
             "holofoil"
