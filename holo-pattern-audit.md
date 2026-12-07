@@ -1,8 +1,116 @@
-# Holo Pattern Index — Audit (v9, 2026-12-07)
+# Holo Pattern Index — Audit (v10, 2026-12-07)
+
+## v10 — finish-variant audit (what changed and why)
+
+v9's masks did not render at all in the real app. Two root causes, both fixed in v10:
+
+1. **Lookup never matched.** v9 keyed `data/holo-masks.json` by Malie ids and the
+   app looked up TCGdex ids, so `HOLO_MASKS[cardId]` never matched. v10 re-keys
+   the index to the app's real TCGdex ids (padded, e.g. `me01-001`, `sv03.5-001`,
+   `swsh1-108`). The index is now **5,374 cards** (up from 1,012) because it
+   covers every card in the full patterns index, not just the app's collection
+   cards — the app renders ALL TCGdex cards for a species via live fetch, so
+   a collection-only index left most rendered cards maskless. A normalizer
+   (`normalizeCardId`) pads unpadded numeric localIds as a safety net, and the
+   masks load now re-renders the open detail/grid when it resolves (the v9
+   load race: grids rendered before the non-blocking load landed never got a
+   mask, especially on LTE).
+2. **Visible pattern missing.** v9 used the Malie foil PNG only as a clip mask
+   over a flat gradient — a faint sheen, no pattern. The Malie foil PNG's
+   luminance IS the per-card pattern (verified by PIL compositing on 151
+   Bulbasaur). v10 renders the foil PNG as a visible screen-blended layer
+   (its luminance is the pattern) over a faint tint by foil type. Cosmos
+   finishes use the real starfield/circle texture
+   (`img/foils/cosmos-bottom.png`, from pokemon-cards-css by Simey, GPL-3.0),
+   clipped by the reverse foil mask, enlarged so the circles read like Dex's.
+
+### Cosmos / second reverse-holo audit
+
+Joseph's Dex screenshots proved 151 Bulbasaur has TWO distinct reverse-holo
+variants. v10 registers each as its own selectable finish:
+
+- **Cosmos cards: 255 total.** Union of Dex CSV Cosmos rows (69, mapped to
+  TCGdex ids by set name) and Malie `cosmos-holo` entries (188). **58 cards
+  gained a Cosmos finish** from the Dex audit (they were in the patterns
+  index but lacked a `cosmos-holo` finish); those reuse the reverse (preferred)
+  or holo foil mask as the clip, with the cosmos texture as the visible layer.
+  The 255 ids are embedded in `app.js` (`COSMOS_CARDS`) and in
+  `data/cosmos-cards.json`.
+- **9 Dex Cosmos cards are NOT in the patterns index at all** (older eras:
+  `swsh7-060`, `swsh6-098`, `sm1-009`, `sm1-040`, `sm1-079`, `smp-SM209`,
+  `xy4-033`, `xy3-061`, `xy1-043`) — they get the finish registered but render
+  badge-only (no mask).
+- **151 Bulbasaur (`sv03.5-001`) confirmed:** finishes `reverse-holofoil`
+  ("Reverse Holo") and `cosmos-holo` ("Reverse Holo (Cosmos)") are separate,
+  each with its own mask/texture. TCGdex lists only one reverse
+  (`reverse-holofoil`, market $0.38) and carries NO Cosmos price, so the Cosmos
+  finish shows with no price — never invent one. Dex prices for reference:
+  Reverse Holo (Cosmos) TCGplayer $2.74 / Cardmarket $6.54; Reverse Holo
+  TCGplayer $0.37 / Cardmarket $0.44.
+- Malie has only ONE reverse entry per 151 card (std + `ph` FlatSilver
+  reverse); the Cosmos variant is a physical-only print, NOT in PTCG Live /
+  Malie. Its foil areas equal the regular reverse, so the Cosmos finish reuses
+  the reverse foil PNG as the clip mask + the cosmos texture as the visible layer.
+
+### Finish inventory (v10 masks index, 5,374 cards)
+
+| Finish | Cards | Notes |
+|---|---|---|
+| reverse-holofoil | 3,169 | Plain reverse holo |
+| holofoil | 2,585 | Holo / ultra / etched |
+| cosmos-holo | 143 | Reverse Holo (Cosmos); 58 added from the Dex audit |
+| pokeball-pattern | 262 | Poké Ball pattern |
+| masterball-pattern | 212 | Master Ball pattern |
+| reverse-holofoil-pattern | 130 | Malie `ph2` second reverse, ball type not in Malie/Dex |
+| loveball-pattern | 3 | Restored from Dex (Malie `ph2`) |
+| quickball-pattern | 2 | Restored from Dex (Malie `ph2`) |
+| friendball-pattern | 2 | NEW — Dex Friend Ball Holo (Malie `ph2`) |
+| duskball-pattern | 2 | NEW — Dex Dusk Ball Holo (Malie `ph2`) |
+| stamped | 6 | Stamped promos |
+
+Ball-pattern note: Malie's `ph2` (second reverse) carries NO ball type in its
+longFormID — the ball type comes from Dex. The Dex CSV lists 132 ball-holo
+rows (Poké Ball 62, Master Ball 61, Love Ball 3, Friend Ball 2, Quick Ball 2,
+Dusk Ball 2). The 9 Ascended Heroes ball cards (`me02.5-013/015/046` Love,
+`me02.5-034/062` Quick, `me02.5-016/054` Friend, `me02.5-091/099` Dusk) are
+renamed from `reverse-holofoil-pattern` to their ball finish; the remaining
+130 `ph2` entries keep the generic `reverse-holofoil-pattern` key (real
+second-reverse variant, ball type unknown).
+
+### Dropped / unmappable sets (143 keys)
+
+- `svalt` (129 cards, mixed — not a single set), `mealt` (11 alt-art cards),
+  `me5-5m` (3 Mews, order unverifiable). These cannot be reliably mapped to
+  TCGdex ids and are excluded from the runtime index (they remain in the
+  full patterns index under their Malie keys).
+- Set mappings verified by name/number: `me5-5` → `30th` (Exeggcute 001),
+  `me6` → `me06` (Heracross 001), `pgo` → `swsh10.5` (Pokémon GO, 5 cards,
+  verified after fixing a padding bug in the verifier).
+- **Padding fix:** 144 keys had unpadded numeric localIds (poke-holo SWSH
+  keys like `swsh1-85`, `swsh1-3` and `pgo-68`). TCGdex pads to 3 digits
+  (`swsh1-085`, `swsh1-003`, `swsh10.5-068`). All are now padded; the index
+  has zero unpadded numeric localIds (asserted in test-v10.mjs).
+
+### Full list of distinct finish types now registered
+
+`normal`, `holofoil`, `reverse-holofoil`, `1st-edition-holofoil`,
+`unlimited-holofoil`, `pokeball-pattern`, `masterball-pattern`, `cosmos-holo`,
+`quickball-pattern`, `loveball-pattern`, `friendball-pattern`,
+`duskball-pattern`, `reverse-holofoil-pattern`, `1st-edition`, `unlimited`,
+`cardmarket`, `cardmarket-holo`, `30th-anniversary`, `trick-or-trade-2024`.
+
+### Attribution
+
+The cosmos texture (`img/foils/cosmos-bottom.png`) is from
+[pokemon-cards-css](https://github.com/simeydotme/pokemon-cards-css) by
+Simey, licensed GPL-3.0. Credited in the app and in this audit.
+
+---
 
 Source of truth: `data/holo-patterns.json` (full index, 5,517 cards).
-Runtime lookup the app loads: `data/holo-masks.json` (1,012 app cards, 1,271 finish masks;
-generated from the full index — see `build-holo-index.py` notes in this file's footer).
+Runtime lookup the app loads: `data/holo-masks.json` (5,374 cards, keyed by
+TCGdex ids; generated from the full index — see the v10 build scripts
+`/tmp/build-v10.py` and `/tmp/build-v10-step1.py`).
 Malie export version: `v0.1.9.13` (index fetched 2026-12-07).
 
 ## What the index is
