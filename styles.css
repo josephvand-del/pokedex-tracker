@@ -451,6 +451,54 @@ input { font-family: inherit; }
   border: 2px solid var(--surface); z-index: 2;
 }
 
+/* ===== v5: per-finish holo overlays =====
+   TCGdex has ONE image per card (no per-finish image), so the finish
+   pattern is drawn as an overlay on the card image. The overlay class
+   follows the selected / badge finish and changes with it. */
+.fin-ov { position: absolute; inset: 0; border-radius: 8px; pointer-events: none; z-index: 1; }
+.fin-ov-holofoil {
+  background: linear-gradient(115deg, rgba(255,0,128,.20) 0%, rgba(255,190,0,.14) 28%, rgba(0,220,180,.14) 55%, rgba(0,110,255,.20) 82%, rgba(160,0,255,.18) 100%);
+  mix-blend-mode: screen;
+}
+.fin-ov-reverse-holofoil {
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56'%3E%3Cpath d='M28 8 L31.5 24.5 L48 28 L31.5 31.5 L28 48 L24.5 31.5 L8 28 L24.5 24.5 Z' fill='rgba(255,255,255,0.55)'/%3E%3C/svg%3E") repeat,
+    linear-gradient(115deg, rgba(255,0,128,.14), rgba(0,200,255,.14), rgba(255,220,0,.10));
+  mix-blend-mode: screen;
+}
+.fin-ov-1st-edition-holofoil {
+  background: linear-gradient(115deg, rgba(255,215,0,.28) 0%, rgba(255,0,128,.14) 40%, rgba(0,200,255,.14) 70%, rgba(255,215,0,.22) 100%);
+  mix-blend-mode: screen;
+}
+.fin-ov-unlimited-holofoil {
+  background: linear-gradient(115deg, rgba(0,180,255,.20) 0%, rgba(120,0,255,.14) 35%, rgba(0,220,180,.14) 65%, rgba(255,0,180,.16) 100%);
+  mix-blend-mode: screen;
+}
+.fin-ov-pokeball-pattern {
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='44'%3E%3Ccircle cx='22' cy='22' r='14' fill='none' stroke='rgba(255,255,255,0.8)' stroke-width='2.5'/%3E%3Cline x1='8' y1='22' x2='36' y2='22' stroke='rgba(255,255,255,0.8)' stroke-width='2.5'/%3E%3Ccircle cx='22' cy='22' r='4.5' fill='rgba(255,255,255,0.9)'/%3E%3C/svg%3E") repeat,
+    linear-gradient(115deg, rgba(220,40,40,.18), rgba(255,120,120,.10));
+  mix-blend-mode: screen;
+}
+.fin-ov-masterball-pattern {
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='44'%3E%3Ccircle cx='22' cy='22' r='14' fill='none' stroke='rgba(255,255,255,0.8)' stroke-width='2.5'/%3E%3Cline x1='8' y1='22' x2='36' y2='22' stroke='rgba(255,255,255,0.8)' stroke-width='2.5'/%3E%3Ccircle cx='22' cy='22' r='4.5' fill='rgba(255,255,255,0.9)'/%3E%3C/svg%3E") repeat,
+    linear-gradient(115deg, rgba(120,60,220,.22), rgba(0,140,255,.14), rgba(220,80,255,.12));
+  mix-blend-mode: screen;
+}
+.fin-ov-1st-edition {
+  background: linear-gradient(115deg, rgba(255,215,0,.22) 0%, rgba(255,215,0,.06) 60%, rgba(255,215,0,.18) 100%);
+}
+.fin-ov-cardmarket-holo {
+  background: linear-gradient(115deg, rgba(0,220,180,.18) 0%, rgba(0,110,255,.18) 40%, rgba(160,0,255,.16) 70%, rgba(255,0,128,.14) 100%);
+  mix-blend-mode: screen;
+}
+/* Card detail modal: the big image lives in a wrapper so the overlay
+   can sit on it (the wrapper carries the margin / max-width). */
+.cd-img-wrap { position: relative; width: 100%; max-width: 340px; margin: 0 auto 14px; }
+.cd-img-wrap .cd-img { width: 100%; max-width: none; margin: 0; }
+.cd-img-wrap .fin-ov { border-radius: 12px; }
+
 /* Compact card grid (Grid tab) */
 .card-grid.compact { grid-template-columns: repeat(3, 1fr); gap: 8px; }
 @media (min-width: 620px) { .card-grid.compact { grid-template-columns: repeat(4, 1fr); } }

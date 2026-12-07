@@ -30,7 +30,7 @@ var LS_CACHE = 'pokedex-tracker-cards-v1';
 var LS_THEME = 'pokedex-tracker-theme';
 var CARD_CACHE_TTL = 24 * 3600 * 1000;
 var CARD_CACHE_MAX = 600;
-var APP_VERSION = 4;
+var APP_VERSION = 5;
 
 var SPECIES = [];
 var NEEDS_REVIEW = [];
@@ -73,6 +73,26 @@ function finishBadgeCode(k) {
 function finishLabel(k) {
   if (FINISH_LABELS[k]) return FINISH_LABELS[k];
   return String(k).replace(/-/g, ' ').replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+}
+/* v5: per-finish card image. TCGdex exposes ONE image per card — the
+   `image` field is the same for every finish, and `variants_detailed`
+   carries pricing only, no image URL (verified Dec 7, 2026 on
+   swsh10-121 Noctowl and sv03.5-025 Pikachu). So the finish pattern is
+   rendered as a CSS overlay on the card image, tied to the selected
+   finish: it changes whenever the finish changes. 'normal', 'unlimited'
+   and 'cardmarket' have no pattern (they are the plain print). */
+var FINISH_OVERLAY = {
+  'holofoil': 'holofoil', 'reverse-holofoil': 'reverse-holofoil',
+  '1st-edition-holofoil': '1st-edition-holofoil',
+  'unlimited-holofoil': 'unlimited-holofoil',
+  'pokeball-pattern': 'pokeball-pattern',
+  'masterball-pattern': 'masterball-pattern',
+  '1st-edition': '1st-edition', 'cardmarket-holo': 'cardmarket-holo'
+};
+function finishOverlayHtml(key) {
+  var cls = FINISH_OVERLAY[key];
+  if (!cls) return '';
+  return '<span class="fin-ov fin-ov-' + cls + '" aria-hidden="true"></span>';
 }
 /* Every finish TCGdex lists for a card, with its own price AND its full
    price range. TCGplayer keys are the finishes (USD market price);
@@ -304,6 +324,14 @@ function toggleEntry(id) {
   renderDrawer();
   render();
 }
+/* v5: refresh for the open species-detail card grid. Set by openDetail
+   (the species modal) to a function that re-renders its grid + stats
+   from state; cleared when that modal closes or is replaced by a variant
+   detail. Card-finish toggles call it (via toggleFinish / addCardEntry)
+   so a toggle inside the card modal updates the tile behind it at once,
+   and the tile, the modal and the stepper always agree. Null when no
+   species grid is open. */
+var detailRefresh = null;
 function toggleFinish(id, key) {
   var e = entryById(id);
   if (!e) return;
@@ -315,6 +343,7 @@ function toggleFinish(id, key) {
   updateProgress();
   renderDrawer();
   render();
+  if (detailRefresh) detailRefresh();
 }
 
 /* Alphabet base entry per dex (variant == null) -> owned map */
@@ -1037,6 +1066,7 @@ function fetchVariantCards(e) {
 function openVariantDetail(entryId) {
   var e = entryById(entryId);
   if (!e) return;
+  detailRefresh = null; // v5: variant detail replaces the species grid
   var modal = $('#detailModal'), body = $('#detailBody');
   modal.classList.remove('hidden');
   document.body.style.overflow = 'hidden';
@@ -1118,13 +1148,15 @@ function cardGridHtml(cards, dex) {
     h += '<div class="tcg-card' + (owned ? ' owned' : '') + '" data-cardid="' + esc(d.id) + '">' +
       '<div class="img-wrap"><div class="img-ph">◉</div>' +
       (img ? '<img src="' + esc(img) + '" alt="' + esc(d.name) + '" loading="lazy" onerror="this.remove()">' : '') +
+      (img && badgeFin ? finishOverlayHtml(badgeFin.key) : '') +
       badgeHtml + checkHtml +
       '</div>' +
       '<div class="cname">' + esc(d.name) + '</div>' +
       '<div class="cmeta">' + esc((d.set && d.set.name) || '') + (d.rarity ? ' · ' + esc(d.rarity) : '') + '</div>' +
       '<div class="cprice">' + priceHtml + '</div>' +
       finHtml +
-      '<button class="toggle-btn ' + (owned ? 'owned' : 'need') + '" data-card="' + esc(d.id) + '" data-dex="' + dex + '">' +
+      '<button class="toggle-btn ' + (owned ? 'owned' : 'need') + '" data-card="' + esc(d.id) + '" data-dex="' + dex + '"' +
+      (badgeFin ? ' data-finish="' + esc(badgeFin.key) + '"' : '') + '>' +
       (owned ? '✓ Owned' : 'Need') + '</button></div>';
   });
   h += '</div>';
@@ -1155,19 +1187,17 @@ function bindCardGrid(container, dex, cards) {
       var pr = d ? priceFromDetail(d) : null;
       var f = pr ? pr.list.filter(function (x) { return x.key === key; })[0] : null;
       btn.textContent = (f ? f.label + ' ' + (f.usd != null ? fmtUSD(f.usd) : '—') : finishLabel(key)) + (owned2 ? ' ✓' : '');
+      // v5: badge, finish overlay, checkmark and big toggle all follow the
+      // new state (updateTileCard); the species grid also re-renders via
+      // detailRefresh inside toggleFinish.
       var card = btn.closest('.tcg-card');
-      if (card) card.classList.toggle('owned', !!(e2 && e2.owned));
-      var tog = card ? card.querySelector('[data-card].toggle-btn') : null;
-      if (tog) {
-        tog.textContent = (e2 && e2.owned) ? '✓ Owned' : 'Need';
-        tog.className = 'toggle-btn ' + ((e2 && e2.owned) ? 'owned' : 'need');
-      }
+      if (card && d) updateTileCard(card, d, dex);
     });
   });
   container.querySelectorAll('[data-card].toggle-btn').forEach(function (btn) {
     btn.addEventListener('click', function (ev) {
       ev.stopPropagation();
-      toggleDetailCard(btn, dex);
+      toggleDetailCard(btn, dex, byId[btn.getAttribute('data-card')]);
     });
   });
 }
@@ -1206,6 +1236,7 @@ function addCardEntry(d, dex, finishKey) {
   saveState();
   updateProgress();
   renderDrawer();
+  if (detailRefresh) detailRefresh();
   return e;
 }
 function toggleFinishByCard(cardId, key, detail, dex) {
@@ -1215,28 +1246,86 @@ function toggleFinishByCard(cardId, key, detail, dex) {
   toast('Added ' + detail.name + ' (' + finishLabel(key) + ') to your collection');
   return e;
 }
-function toggleDetailCard(btn, dex) {
+/* v5: recompute one card tile's badge / finish overlay / owned check /
+   toggle button from state, after a finish toggle inside the tile.
+   The species grid also re-renders via detailRefresh (called from
+   toggleFinish / addCardEntry); this keeps the tile in sync in the
+   other grids (variant detail, scanner, search) where there is no
+   detailRefresh. */
+function updateTileCard(cardEl, d, dex) {
+  var existing = entryForCard(d.id);
+  var ownedFins = (existing && existing.finishes_owned) || {};
+  var pr = priceFromDetail(d);
+  var badgeFin = null;
+  if (pr.list.length) {
+    badgeFin = pr.list.filter(function (f) { return ownedFins[f.key]; })[0] || pr.list[0];
+  }
+  var badge = cardEl.querySelector('.finish-badge');
+  if (badge) {
+    if (badgeFin) {
+      badge.textContent = finishBadgeCode(badgeFin.key) + ' ' + badgeFin.label;
+      badge.style.display = '';
+    } else badge.style.display = 'none';
+  }
+  var ov = cardEl.querySelector('.fin-ov');
+  if (ov) ov.className = 'fin-ov' + (badgeFin ? ' fin-ov-' + badgeFin.key : '');
+  var owned = !!(existing && existing.owned);
+  var wrap = cardEl.querySelector('.img-wrap');
+  var check = cardEl.querySelector('.owned-check');
+  if (owned && !check && wrap) {
+    var span = document.createElement('span');
+    span.className = 'owned-check';
+    span.textContent = '✓';
+    wrap.appendChild(span);
+  } else if (!owned && check) {
+    check.remove();
+  }
+  cardEl.classList.toggle('owned', owned);
+  var tog = cardEl.querySelector('[data-card].toggle-btn');
+  if (tog) {
+    tog.textContent = owned ? '✓ Owned' : 'Need';
+    tog.className = 'toggle-btn ' + (owned ? 'owned' : 'need');
+    if (badgeFin) tog.setAttribute('data-finish', badgeFin.key);
+  }
+}
+function toggleDetailCard(btn, dex, d) {
   var cardId = btn.getAttribute('data-card');
+  // v5: the big toggle toggles the finish the tile DISPLAYS (the badge
+  // finish), not the primary finish. Before v5 it called toggleEntry,
+  // which toggles finishes[0] ('normal'), so after owning only Reverse
+  // Holo, tapping it ADDED 'normal' instead of removing Reverse Holo.
+  var finishKey = btn.getAttribute('data-finish');
   var existing = entryForCard(cardId);
   if (existing) {
-    toggleEntry(existing.id);
-    var owned = existing.owned;
-    btn.textContent = owned ? '✓ Owned' : 'Need';
-    btn.className = 'toggle-btn ' + (owned ? 'owned' : 'need');
+    var key = finishKey || primaryFinishKey(existing);
+    if (key) toggleFinish(existing.id, key);
+    else {
+      existing.owned = !existing.owned;
+      saveState();
+      updateProgress();
+      renderDrawer();
+      render();
+      if (detailRefresh) detailRefresh();
+    }
     var card = btn.closest('.tcg-card');
-    if (card) card.classList.toggle('owned', owned);
+    if (card && d) updateTileCard(card, d, dex);
+    else if (card) {
+      card.classList.toggle('owned', existing.owned);
+      btn.textContent = existing.owned ? '✓ Owned' : 'Need';
+      btn.className = 'toggle-btn ' + (existing.owned ? 'owned' : 'need');
+    }
     return;
   }
-  tcgCardDetail(cardId).then(function (d) {
-    var pr = priceFromDetail(d);
-    var key = pr.list.length ? pr.list[0].key : null;
-    addCardEntry(d, dex, key);
-    btn.textContent = '✓ Owned';
-    btn.className = 'toggle-btn owned';
-    var card = btn.closest('.tcg-card');
-    if (card) card.classList.add('owned');
-    toast('Added ' + d.name + ' to your collection');
-  }).catch(function () { toast('Could not add that card right now'); });
+  btn.disabled = true;
+  tcgCardDetail(cardId).then(function (dd) {
+    var pr = priceFromDetail(dd);
+    var key2 = finishKey || (pr.list.length ? pr.list[0].key : null);
+    addCardEntry(dd, dex, key2);
+    btn.disabled = false;
+    var card2 = btn.closest('.tcg-card');
+    if (card2) updateTileCard(card2, dd, dex);
+    toast('Added ' + dd.name + ' to your collection');
+  }).catch(function () { btn.disabled = false; toast('Could not add that card right now'); });
 }
 
 /* ---------- favorites (Dex heart) ---------- */
@@ -1367,6 +1456,18 @@ function openDetail(dex) {
       '<p class="view-sub" style="margin-top:10px">' + fetched.length + ' cards · tap a card for its finishes and prices · prices: TCGplayer market USD, Cardmarket avg EUR.</p>';
     bindCardGrid(list, dex, fetched);
   }
+  // v5: refresh hook so a finish toggle inside the card modal (or the
+  // finish picker) updates this grid — the tile behind the modal — at
+  // once, with the scroll position kept.
+  detailRefresh = function () {
+    if (!fetched) return;
+    var sheet = $('#detailSheet');
+    var st = sheet ? sheet.scrollTop : 0;
+    var statsEl = $('#detailStats');
+    if (statsEl) statsEl.innerHTML = detailStatsHtml(s, fetched, dex);
+    renderDetailGrid();
+    if (sheet) sheet.scrollTop = st;
+  };
   body.querySelectorAll('.dtab').forEach(function (btn) {
     btn.addEventListener('click', function () {
       activeTab = btn.getAttribute('data-dtab');
@@ -1397,6 +1498,7 @@ function openDetail(dex) {
   });
 }
 function closeDetail() {
+  detailRefresh = null;
   $('#detailModal').classList.add('hidden');
   document.body.style.overflow = '';
   render();
@@ -1504,7 +1606,7 @@ function renderCardDetail(d, entry, dex, finishKey) {
   var html = '<div class="card-detail">' +
     '<div class="cd-head"><button class="cd-back icon-btn" id="cardBack" aria-label="Back">←</button>' +
     '<button class="cd-share icon-btn" id="cardShare" aria-label="Share">↗</button></div>' +
-    (img ? '<img class="cd-img" src="' + esc(img) + '" alt="' + esc(d.name) + '" onerror="this.remove()">' : '<div class="img-ph big">◉</div>') +
+    (img ? '<div class="cd-img-wrap"><img class="cd-img" src="' + esc(img) + '" alt="' + esc(d.name) + '" onerror="this.remove()">' + finishOverlayHtml(finishKey) + '</div>' : '<div class="img-ph big">◉</div>') +
     '<h2 class="cd-name">' + esc(d.name) + '</h2>' +
     '<div class="cd-set">' + esc((d.set && d.set.name) || '') + (d.rarity ? ' · ' + esc(d.rarity) : '') + '</div>';
   // Variant dropdown
@@ -1929,11 +2031,10 @@ function init() {
     if (ev.target.files && ev.target.files[0]) importBackup(ev.target.files[0]);
     ev.target.value = '';
   });
-  $('#resetBtn').addEventListener('click', function () {
-    if (!confirm('Reset your collection to the sheet import? Any toggles you made in the app will be lost.')) return;
-    try { localStorage.removeItem(LS_STATE); } catch (e) {}
-    location.reload();
-  });
+  // v5: show the app version in the drawer footer (set from APP_VERSION
+  // so the footer always matches the build).
+  var av = $('#appVersion');
+  if (av) av.textContent = 'Version v' + APP_VERSION;
 
   Promise.all([loadJson('data/species.json'), loadJson('data/collection.json')]).then(function (res) {
     SPECIES = res[0];
