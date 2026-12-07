@@ -30,7 +30,7 @@ var LS_CACHE = 'pokedex-tracker-cards-v1';
 var LS_THEME = 'pokedex-tracker-theme';
 var CARD_CACHE_TTL = 24 * 3600 * 1000;
 var CARD_CACHE_MAX = 600;
-var APP_VERSION = 8;
+var APP_VERSION = 9;
 
 var SPECIES = [];
 var NEEDS_REVIEW = [];
@@ -86,6 +86,53 @@ function finishLabel(k) {
 /* v8: no holo pattern overlays (removed Dec 7, 2026 — Joseph: drop the
    fake pattern). Every card shows its real TCGdex image; the finish is
    a text badge/label only. */
+/* v9: real holo masks (Malie / poke-holo). The index in
+   data/holo-masks.json (generated from data/holo-patterns.json, the full
+   audit-backed index) maps card_id -> finish -> the REAL per-card foil
+   mask for that card and finish. A finish with no entry has no real mask
+   and renders badge-only — never a generic pattern. Malie masks are
+   luminance masks (mask-mode: luminance); poke-holo masks are alpha
+   masks (mask-mode: alpha). For poke-holo the paired foil webp is the
+   real per-card foil texture; for Malie there is no per-card texture, so
+   a subtle sheen gradient (chosen by foil type) is clipped by the real
+   mask. See holo-pattern-audit.md for coverage and the audit. */
+var HOLO_MASKS = {};   // card_id -> { finish: { s, t, m, u, f? } } (data/holo-masks.json)
+function holoMaskFor(cardId, finishKey) {
+  if (!cardId || !finishKey) return null;
+  var byFin = HOLO_MASKS[cardId];
+  if (!byFin) return null;
+  return byFin[finishKey] || null;
+}
+function holoSheenClass(foilType) {
+  if (foilType === 'FLAT_SILVER' || foilType === 'CRACKED_ICE') return 'holo-sheen-silver';
+  if (foilType === 'ULTRA_GOLD_RAINBOW') return 'holo-sheen-gold';
+  return 'holo-sheen-rainbow';
+}
+function holoMaskHtml(cardId, finishKey) {
+  var m = holoMaskFor(cardId, finishKey);
+  if (!m || !m.u) return '';
+  var mode = (m.s === 'poke-holo') ? 'alpha' : 'luminance';
+  var cls = 'holo-mask';
+  var style = 'mask-image:url(' + m.u + ');-webkit-mask-image:url(' + m.u + ');' +
+    'mask-mode:' + mode + ';-webkit-mask-mode:' + mode + ';';
+  if (m.s === 'poke-holo' && m.f) {
+    style += 'background-image:url(' + m.f + ');';
+  } else {
+    cls += ' ' + holoSheenClass(m.t);
+  }
+  return '<div class="' + cls + '" style="' + esc(style) + '" aria-hidden="true"></div>';
+}
+function setTileHoloMask(wrapEl, cardId, finishKey) {
+  if (!wrapEl) return;
+  var old = wrapEl.querySelector('.holo-mask');
+  if (old) old.remove();
+  var html = holoMaskHtml(cardId, finishKey);
+  if (!html) return;
+  var tmp = document.createElement('div');
+  tmp.innerHTML = html;
+  var node = tmp.firstChild;
+  if (node) wrapEl.appendChild(node);
+}
 /* Every finish TCGdex lists for a card, with its own price AND its full
    price range. TCGplayer keys are the finishes (USD market price);
    Cardmarket gives avg (normal) and avg-holo (holo) in EUR. Each finish
@@ -1208,10 +1255,13 @@ function cardGridHtml(cards, dex) {
       ? '<span class="finish-badge">' + esc(finishBadgeCode(badgeFin.key)) + ' ' + esc(badgeFin.label) + '</span>'
       : '';
     var checkHtml = owned ? '<span class="owned-check">✓</span>' : '';
+    // v9: real holo mask for the badge finish (per-card, per-era). No mask
+    // in the index -> badge-only, no overlay.
+    var maskHtml = badgeFin ? holoMaskHtml(d.id, badgeFin.key) : '';
     h += '<div class="tcg-card' + (owned ? ' owned' : '') + '" data-cardid="' + esc(d.id) + '">' +
       '<div class="img-wrap"><div class="img-ph">◉</div>' +
       (img ? '<img src="' + esc(img) + '" alt="' + esc(d.name) + '" loading="lazy" onerror="this.remove()">' : '') +
-      badgeHtml + checkHtml +
+      maskHtml + badgeHtml + checkHtml +
       '</div>' +
       '<div class="cname">' + esc(d.name) + '</div>' +
       '<div class="cmeta">' + esc((d.set && d.set.name) || '') + (d.rarity ? ' · ' + esc(d.rarity) : '') + '</div>' +
@@ -1329,6 +1379,9 @@ function updateTileCard(cardEl, d, dex) {
       badge.style.display = '';
     } else badge.style.display = 'none';
   }
+  // v9: the mask follows the badge finish (the finish the tile displays).
+  var wrap0 = cardEl.querySelector('.img-wrap');
+  setTileHoloMask(wrap0, d.id, badgeFin ? badgeFin.key : null);
   var owned = !!(existing && existing.owned);
   var wrap = cardEl.querySelector('.img-wrap');
   var check = cardEl.querySelector('.owned-check');
@@ -1665,7 +1718,7 @@ function renderCardDetail(d, entry, dex, finishKey) {
   var html = '<div class="card-detail">' +
     '<div class="cd-head"><button class="cd-back icon-btn" id="cardBack" aria-label="Back">←</button>' +
     '<button class="cd-share icon-btn" id="cardShare" aria-label="Share">↗</button></div>' +
-    (img ? '<div class="cd-img-wrap"><img class="cd-img" src="' + esc(img) + '" alt="' + esc(d.name) + '" onerror="this.remove()"></div>' : '<div class="img-ph big">◉</div>') +
+    (img ? '<div class="cd-img-wrap"><img class="cd-img" src="' + esc(img) + '" alt="' + esc(d.name) + '" onerror="this.remove()">' + holoMaskHtml(d.id, finishKey) + '</div>' : '<div class="img-ph big">◉</div>') +
     '<h2 class="cd-name">' + esc(d.name) + '</h2>' +
     '<div class="cd-set">' + esc((d.set && d.set.name) || '') + (d.rarity ? ' · ' + esc(d.rarity) : '') + '</div>';
   // Variant dropdown
@@ -2094,6 +2147,12 @@ function init() {
   // so the footer always matches the build).
   var av = $('#appVersion');
   if (av) av.textContent = 'Version v' + APP_VERSION;
+
+  // v9: holo mask index (data/holo-masks.json). Non-blocking: if it fails
+  // to load, the app still works — cards just render badge-only.
+  loadJson('data/holo-masks.json').then(function (m) {
+    if (m && m.cards) HOLO_MASKS = m.cards;
+  }).catch(function () { HOLO_MASKS = {}; });
 
   Promise.all([loadJson('data/species.json'), loadJson('data/collection.json')]).then(function (res) {
     SPECIES = res[0];

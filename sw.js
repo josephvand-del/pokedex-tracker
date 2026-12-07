@@ -1,5 +1,5 @@
-/* Pokedex Tracker v7 service worker */
-var CACHE = 'pokedex-tracker-v8';
+/* Pokedex Tracker v9 service worker */
+var CACHE = 'pokedex-tracker-v9';
 var SHELL = [
   './',
   'index.html',
@@ -7,7 +7,8 @@ var SHELL = [
   'app.js',
   'manifest.json',
   'data/species.json',
-  'data/collection.json'
+  'data/collection.json',
+  'data/holo-masks.json'
 ];
 
 self.addEventListener('install', function (e) {

@@ -454,6 +454,30 @@ input { font-family: inherit; }
 /* v8: no holo pattern overlays (removed Dec 7, 2026 — Joseph: drop the
    fake pattern; the card shows its real TCGdex image and the finish is
    a text badge only). */
+/* v9: real holo mask overlay (Malie / poke-holo). The overlay is the real
+   per-card foil mask layered on the base image — no generic pattern.
+   The mask (mask-image, set inline per card) clips a foil effect so the
+   shine only appears where the real card has foil. Malie masks are
+   luminance masks (grayscale; use mask-mode: luminance); poke-holo masks
+   are alpha masks (mask-mode: alpha). The foil effect is either the real
+   per-card poke-holo foil texture (SWSH) or a subtle sheen gradient
+   (Malie SV/Mega, which ships no per-card texture — the mask does the
+   per-card work). mix-blend-mode: screen only lightens, never darkens
+   the artwork. */
+.holo-mask {
+  position: absolute; inset: 0; border-radius: 8px; pointer-events: none;
+  z-index: 1; mix-blend-mode: screen; opacity: .55;
+  background-size: 100% 100%; background-repeat: no-repeat; background-position: center;
+  -webkit-mask-size: 100% 100%; mask-size: 100% 100%;
+  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+  -webkit-mask-position: center; mask-position: center;
+}
+/* Malie sheen (no per-card foil texture for SV/Mega): a subtle light sheen
+   clipped by the real mask. Silver for flat-silver reverse holo; faint
+   iridescent for holo/rainbow/etched; gold for ultra-gold rainbow. */
+.holo-sheen-silver { background: linear-gradient(115deg, rgba(255,255,255,.85), rgba(220,225,235,.55) 45%, rgba(255,255,255,.8)); }
+.holo-sheen-rainbow { background: linear-gradient(115deg, rgba(255,190,220,.5), rgba(190,220,255,.5) 35%, rgba(190,255,220,.45) 65%, rgba(255,240,180,.5)); }
+.holo-sheen-gold { background: linear-gradient(115deg, rgba(255,220,120,.6), rgba(255,240,180,.5) 50%, rgba(255,200,80,.55)); }
 /* Card detail modal: the big image lives in a wrapper (carries the
    margin / max-width). */
 .cd-img-wrap { position: relative; width: 100%; max-width: 340px; margin: 0 auto 14px; }
