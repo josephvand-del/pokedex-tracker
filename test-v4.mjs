@@ -1,0 +1,735 @@
+/* Pokedex Tracker v4 harness.
+   Loads app.js in a VM with a stub DOM + stub fetch/localStorage and asserts
+   the data/logic layer: species load, v1->v2 state migration, species count,
+   tracker counts, the off-by-one fix (card/image/region), price coverage,
+   finishes, variant search/matching, variant images, fossil expansion,
+   per-finish toggling, the scanner's name extraction, and the finish picker.
+   v4 adds: the 9-key finish shape (full price ranges), Generations,
+   completed/mastered counts, the progress ring, finish badge codes,
+   Cardmarket-per-finish pricing, the card detail, and the bottom nav views.
+   Run: node test-v4.mjs   (must end with ALL PASS)
+*/
+import fs from 'node:fs';
+import vm from 'node:vm';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const DIR = path.dirname(fileURLToPath(import.meta.url));
+const appSrc = fs.readFileSync(path.join(DIR, 'app.js'), 'utf8');
+const speciesJson = JSON.parse(fs.readFileSync(path.join(DIR, 'data/species.json'), 'utf8'));
+const collectionJson = JSON.parse(fs.readFileSync(path.join(DIR, 'data/collection.json'), 'utf8'));
+
+/* ----- stub DOM ----- */
+function makeEl() {
+  const el = {
+    classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+    style: {},
+    dataset: {},
+    children: [],
+    _listeners: {},
+    addEventListener(type, fn) { (this._listeners[type] = this._listeners[type] || []).push(fn); },
+    removeEventListener() {},
+    setAttribute() {},
+    getAttribute() { return null; },
+    appendChild(c) { this.children.push(c); return c; },
+    remove() {},
+    click() {},
+    querySelector() { return makeEl(); },
+    querySelectorAll() { return []; },
+    closest() { return null; },
+    textContent: '',
+    innerHTML: '',
+    value: '',
+  };
+  return el;
+}
+const els = {};
+function q(sel) {
+  if (!els[sel]) els[sel] = makeEl();
+  return els[sel];
+}
+const store = new Map();
+const localStorageStub = {
+  getItem(k) { return store.has(k) ? store.get(k) : null; },
+  setItem(k, v) { store.set(k, String(v)); },
+  removeItem(k) { store.delete(k); },
+};
+
+/* ----- pre-seed a v1-shaped state (Joseph's stored toggles) -----
+   Build it from the v2 data stripped back to the v1 shape, with two entries
+   toggled OFF, to prove the v1->v2 migration keeps his toggles and seeds
+   per-finish ownership for entries that stayed owned. */
+const v1Entries = [];
+for (const tab of Object.keys(collectionJson.tabs)) {
+  for (const e of collectionJson.tabs[tab].entries) {
+    v1Entries.push({
+      id: e.id, tab: e.tab, row: e.row, pokemon: e.pokemon, variant: e.variant,
+      region: e.region, tcg_card: e.tcg_card, image_url: e.image_url,
+      card_id: e.card_id, dex: e.dex, owned: e.owned,
+      price_usd: e.price_usd, price_eur: e.price_eur,
+    });
+  }
+}
+for (const e of v1Entries) {
+  // Toggle off two OWNED entries that are neither base-dex entries (which
+  // would move the species count) nor in a tracker whose count is asserted
+  // below, so the migration assertions stay clean.
+  if (e.id === 'Other Formes::3' || e.id === 'Regional::4') e.owned = false;
+}
+// An entry Joseph added in the app (TCG Cards tab) that does not exist in the
+// shipped data: the merge must keep it, owned, with finishes_owned seeded.
+v1Entries.push({
+  id: 'TCG Cards::99', tab: 'TCG Cards', row: 1, pokemon: 'Pikachu', variant: null,
+  region: null, tcg_card: 'Pikachu', image_url: null, card_id: 'sv03.5-025',
+  dex: 25, owned: true, price_usd: 0.5, price_eur: 0.4,
+});
+store.set('pokedex-tracker-v1', JSON.stringify({ version: 1, entries: v1Entries }));
+
+/* ----- stub fetch: local data files + canned TCGdex cards ----- */
+const tcgMockCard = {
+  id: 'swsh12-090', name: 'Hisuian Arcanine V', dexId: [59],
+  set: { name: 'Silver Tempest', id: 'swsh12' }, rarity: 'Holo Rare V',
+  image: 'https://assets.tcgdex.net/en/swsh/swsh12/090',
+  pricing: { tcgplayer: { unit: 'USD', holofoil: { marketPrice: 1.01 } }, cardmarket: { unit: 'EUR', avg: 0.87 } },
+};
+const multiFinishCard = {
+  id: 'sv03.5-025', name: 'Pikachu', dexId: [25],
+  set: { name: '151', id: 'sv03.5' }, rarity: 'Illustration Rare',
+  image: 'https://assets.tcgdex.net/en/sv/sv03.5/025',
+  pricing: {
+    tcgplayer: {
+      unit: 'USD',
+      normal: { marketPrice: 0.5 },
+      holofoil: { marketPrice: 2.0 },
+      'reverse-holofoil': { marketPrice: 1.5 },
+      'pokeball-pattern': { marketPrice: 5.0 },
+      'masterball-pattern': { marketPrice: 25.0 },
+    },
+    cardmarket: { unit: 'EUR', avg: 0.4, 'avg-holo': 1.8 },
+  },
+};
+const cardmarketOnlyCard = {
+  id: 'swsh4.5sv-SV014', name: 'Appletun', dexId: [842],
+  set: { name: 'Shining Fates', id: 'swsh4.5sv' }, rarity: 'Shiny Rare',
+  image: null,
+  pricing: { tcgplayer: null, cardmarket: { unit: 'EUR', avg: 3.4, 'avg-holo': 7.68 } },
+};
+const noPriceCard = {
+  id: 'sma-SV37', name: 'Altaria', dexId: [334],
+  set: { name: 'Hidden Fates', id: 'sma' }, rarity: 'Shiny Rare',
+  image: 'https://assets.tcgdex.net/en/sm/sma/SV37',
+  pricing: { tcgplayer: null, cardmarket: null },
+};
+function stubFetch(url) {
+  if (url === 'data/species.json') {
+    return Promise.resolve({ ok: true, json: () => Promise.resolve(speciesJson) });
+  }
+  if (url === 'data/collection.json') {
+    // Deep copy: the real fetch returns a freshly parsed object, and
+    // loadState mutates its entries in place — the harness's pristine copy
+    // must not be polluted by the merge.
+    return Promise.resolve({ ok: true, json: () => Promise.resolve(JSON.parse(JSON.stringify(collectionJson))) });
+  }
+  if (url.startsWith('https://api.tcgdex.net/v2/en/cards?name=')) {
+    return Promise.resolve({ ok: true, json: () => Promise.resolve([{ id: 'swsh12-090', localId: '090', name: 'Hisuian Arcanine V', image: 'https://assets.tcgdex.net/en/swsh/swsh12/090' }]) });
+  }
+  if (url === 'https://api.tcgdex.net/v2/en/cards/swsh12-090') {
+    return Promise.resolve({ ok: true, json: () => Promise.resolve(tcgMockCard) });
+  }
+  return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });
+}
+
+const sandbox = {
+  console,
+  setTimeout, clearTimeout, Promise, JSON, Math, Number, String, Array, Object,
+  URL, Blob,
+  document: {
+    querySelector: q,
+    querySelectorAll: () => [],
+    createElement: () => makeEl(),
+    addEventListener() {},
+    documentElement: makeEl(),
+    body: makeEl(),
+    head: makeEl(),
+  },
+  window: { addEventListener() {} },
+  navigator: {},
+  location: { reload() {} },
+  localStorage: localStorageStub,
+  fetch: stubFetch,
+};
+sandbox.window = sandbox.window;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+
+let failures = [];
+function check(name, cond, extra) {
+  if (cond) console.log('PASS  ' + name);
+  else { failures.push(name); console.log('FAIL  ' + name + (extra !== undefined ? ' :: ' + JSON.stringify(extra) : '')); }
+}
+
+vm.runInContext(appSrc, sandbox);
+
+// Wait for init's async data load, then assert.
+async function waitFor(fn, tries = 100) {
+  for (let i = 0; i < tries; i++) {
+    try { if (fn()) return true; } catch (e) {}
+    await new Promise(r => setTimeout(r, 50));
+  }
+  return false;
+}
+
+const ready = await waitFor(() => {
+  const c = vm.runInContext('typeof state !== "undefined" && state !== null', sandbox);
+  return c === true;
+});
+check('app initializes (state seeded)', ready);
+if (!ready) { console.log('ABORT: app did not initialize'); process.exit(1); }
+
+const ctx = (expr) => vm.runInContext(expr, sandbox);
+
+// 1. Species
+check('species = 1025', ctx('SPECIES.length') === 1025, ctx('SPECIES.length'));
+check('species ids 1..1025 complete', ctx('SPECIES.every(s => s.id >= 1 && s.id <= 1025) && new Set(SPECIES.map(s => s.id)).size === 1025'));
+check('species 59 is Arcanine (fire)', JSON.stringify(ctx('SPECIES.find(s => s.id === 59)')) === JSON.stringify({ id: 59, name: 'arcanine', display: 'Arcanine', types: ['fire'], search: 'Arcanine' }));
+
+// 2. Data file counts, then state seed + v1->v2 migration (pre-seeded store
+// had 2 entries toggled off + 1 app-added TCG Cards entry)
+const fileEntries = Object.values(collectionJson.tabs).flatMap(t => t.entries);
+check('data file = 2103 entries / 1290 owned / 813 need',
+  fileEntries.length === 2103 &&
+  fileEntries.filter(e => e.owned).length === 1290 &&
+  fileEntries.filter(e => !e.owned).length === 813,
+  { n: fileEntries.length, owned: fileEntries.filter(e => e.owned).length });
+check('state version = 4', ctx('state.version') === 4, ctx('state.version'));
+check('state entries = 2104 (2103 fresh + 1 kept app-added TCG Cards entry)', ctx('state.entries.length') === 2104, ctx('state.entries.length'));
+check('owned = 1289 (1290 - 2 toggled off in the stored v1 state + 1 TCG Cards)', ctx('state.entries.filter(e => e.owned).length') === 1289, ctx('state.entries.filter(e => e.owned).length'));
+check('need = 815', ctx('state.entries.filter(e => !e.owned).length') === 815);
+check('migration keeps a v1 toggle-off (Regional::4 Basculin stays need)',
+  ctx('entryById("Regional::4").owned') === false, ctx('entryById("Regional::4") && entryById("Regional::4").owned'));
+check('migration clears finishes_owned for a toggled-off entry',
+  JSON.stringify(ctx('entryById("Other Formes::3").finishes_owned')) === JSON.stringify({}));
+check('migration seeds the primary finish for an entry that stayed owned (Radiant Alakazam)',
+  JSON.stringify(ctx('entryById("Radiant Shiny::2").finishes_owned')) === JSON.stringify({ holofoil: true }),
+  ctx('entryById("Radiant Shiny::2") && entryById("Radiant Shiny::2").finishes_owned'));
+check('migration keeps a card added in the app (TCG Cards entry survives, owned)', (() => {
+  const e = ctx('entryById("TCG Cards::99")');
+  return e && e.owned === true && e.card_id === 'sv03.5-025';
+})());
+
+// 3. Species registered (Alphabet base)
+check('species registered = 1022/1025', ctx('speciesOwnedCount()') === 1022, ctx('speciesOwnedCount()'));
+check('species still need = Munchlax, Noctowl, Rockruff',
+  JSON.stringify(ctx('state.entries.filter(e => e.tab === "Alphabet" && e.dex && !e.variant && !e.owned).map(e => e.pokemon)')) === JSON.stringify(['Munchlax', 'Noctowl', 'Rockruff']));
+
+// 4. Off-by-one fix (Regional Forms: card/image AND region shifted up one row)
+check('Regional Forms row 3 Arcanine card = Hisuian Arcanine V',
+  ctx('entryById("Regional Forms::3").tcg_card') === 'Hisuian Arcanine V',
+  ctx('entryById("Regional Forms::3") && entryById("Regional Forms::3").tcg_card'));
+check('Regional Forms row 3 Arcanine region = Hisuian (region column fixed too)',
+  ctx('entryById("Regional Forms::3").region') === 'Hisuian',
+  ctx('entryById("Regional Forms::3") && entryById("Regional Forms::3").region'));
+check('Regional Forms row 4 Articuno region = Galarian',
+  ctx('entryById("Regional Forms::4").region') === 'Galarian',
+  ctx('entryById("Regional Forms::4") && entryById("Regional Forms::4").region'));
+check('Regional Forms row 4 Articuno card = Galarian Articuno V',
+  ctx('entryById("Regional Forms::4").tcg_card') === 'Galarian Articuno V',
+  ctx('entryById("Regional Forms::4") && entryById("Regional Forms::4").tcg_card'));
+
+// 5. Price coverage (audit fixes)
+check('entries with a card = 920 (was 918 before item 10)',
+  fileEntries.filter(e => e.card_id).length === 920, fileEntries.filter(e => e.card_id).length);
+check('entries with a price = 711 (was 707 before item 10)',
+  fileEntries.filter(e => e.price_usd != null || e.price_eur != null).length === 711,
+  fileEntries.filter(e => e.price_usd != null || e.price_eur != null).length);
+check('swsh4.5sv rewrite: Alcremie card_id = swsh4.5sv-SV058',
+  ctx('entryById("Radiant Shiny::3").card_id') === 'swsh4.5sv-SV058',
+  ctx('entryById("Radiant Shiny::3") && entryById("Radiant Shiny::3").card_id'));
+check('swsh4.5sv card has a Cardmarket EUR price (3.70) and no USD price',
+  ctx('entryById("Radiant Shiny::3").price_eur') === 3.7 && ctx('entryById("Radiant Shiny::3").price_usd') === null,
+  { eur: ctx('entryById("Radiant Shiny::3").price_eur'), usd: ctx('entryById("Radiant Shiny::3").price_usd') });
+check('swsh4.5sv card finishes = [cardmarket]',
+  JSON.stringify(ctx('entryById("Radiant Shiny::3").finishes')) === JSON.stringify(['cardmarket']));
+check('Pocket card flagged: Arceus type form price_note = pocket',
+  ctx('entryById("Other Formes::9").price_note') === 'pocket',
+  ctx('entryById("Other Formes::9") && entryById("Other Formes::9").price_note'));
+
+// 6. Name resolution (cards that had a name but no id in v1)
+check('Mega Abomasnow ex resolved to me01-036',
+  ctx('entryById("Mega / Gigantamax::3").card_id') === 'me01-036',
+  ctx('entryById("Mega / Gigantamax::3") && entryById("Mega / Gigantamax::3").card_id'));
+check('M Aggron-EX resolved to xy5-94',
+  ctx('entryById("Mega / Gigantamax::7").card_id') === 'xy5-94',
+  ctx('entryById("Mega / Gigantamax::7") && entryById("Mega / Gigantamax::7").card_id'));
+check('Charizard VMAX resolved to swsh3-20',
+  ctx('entryById("Mega / Gigantamax::31").card_id') === 'swsh3-20',
+  ctx('entryById("Mega / Gigantamax::31") && entryById("Mega / Gigantamax::31").card_id'));
+check('Unown A resolved to dp1-65',
+  ctx('entryById("Alphabet::8").card_id') === 'dp1-65',
+  ctx('entryById("Alphabet::8") && entryById("Alphabet::8").card_id'));
+check('Cyclizar ex resolved to svp-018',
+  ctx('entryById("crystal::2").card_id') === 'svp-018',
+  ctx('entryById("crystal::2") && entryById("crystal::2").card_id'));
+
+// 7. Fossils
+check('fossil tab = 30 entries (25 species + 5 Silvally rows)',
+  ctx('trackerEntries("fossil").length') === 30, ctx('trackerEntries("fossil").length'));
+check('fossil tracker = 0/30', ctx('trackerCount("fossil")') === '0/30', ctx('trackerCount("fossil")'));
+check('fossil misspellings fixed: Shieldon (410) and Kabuto (140) present, sheldon/kabutos gone',
+  ctx('state.entries.some(e => e.tab === "fossil" && e.pokemon === "Shieldon" && e.dex === 410)') &&
+  ctx('state.entries.some(e => e.tab === "fossil" && e.pokemon === "Kabuto" && e.dex === 140)') &&
+  !ctx('state.entries.some(e => (e.pokemon || "").toLowerCase() === "sheldon" || (e.pokemon || "").toLowerCase() === "kabutos")'));
+check('all 25 fossil species have a card',
+  ctx('["Omanyte","Omastar","Kabuto","Kabutops","Aerodactyl","Lileep","Cradily","Anorith","Armaldo","Cranidos","Rampardos","Shieldon","Bastiodon","Tirtouga","Carracosta","Archen","Archeops","Tyrunt","Tyrantrum","Amaura","Aurorus","Dracozolt","Arctozolt","Dracovish","Arctovish"].every(n => state.entries.some(e => e.tab === "fossil" && e.pokemon === n && e.card_id))'));
+check('fossil Aerodactyl representative card = base3-1 (original Fossil set)',
+  ctx('entryById("fossil::f-aerodactyl").card_id') === 'base3-1',
+  ctx('entryById("fossil::f-aerodactyl") && entryById("fossil::f-aerodactyl").card_id'));
+
+// 8. Tracker counts
+check('Regional Forms tracker = 53/57', ctx('trackerCount("regional-forms")') === '53/57', ctx('trackerCount("regional-forms")'));
+check('Mega tracker = 3/67', ctx('trackerCount("mega")') === '3/67', ctx('trackerCount("mega")'));
+check('Gigantamax tracker = 1/81', ctx('trackerCount("gmax")') === '1/81', ctx('trackerCount("gmax")'));
+check('Mega tab = 67 entries, Gigantamax tab = 81 entries',
+  ctx('trackerEntries("mega").length') === 67 && ctx('trackerEntries("gmax").length') === 81,
+  { mega: ctx('trackerEntries("mega").length'), gmax: ctx('trackerEntries("gmax").length') });
+check('Mega + Gigantamax still total 148 (the split, not a loss)',
+  ctx('trackerEntries("mega").length + trackerEntries("gmax").length') === 148);
+check('Radiant/Shiny tracker = 4/195', ctx('trackerCount("radiant-shiny")') === '4/195', ctx('trackerCount("radiant-shiny")'));
+check('Unown tracker = 28 entries', ctx('trackerEntries("unown").length') === 28, ctx('trackerEntries("unown").length'));
+
+// 9. Finishes
+check('priceFromDetail reads a single-finish card (holofoil $1.01, EUR 0.87)',
+  JSON.stringify(ctx('priceFromDetail(' + JSON.stringify(tcgMockCard) + ')')) ===
+  JSON.stringify({ list: [{ key: 'holofoil', label: 'Holofoil', usd: 1.01, eur: null, low: null, mid: null, high: null, cmLow: null, cmTrend: null }], usd: 1.01, eur: 0.87, eurHolo: null, source: 'tcgplayer' }),
+  ctx('priceFromDetail(' + JSON.stringify(tcgMockCard) + ')'));
+check('finishesFromDetail lists every finish incl. pokeball/masterball patterns, in order',
+  JSON.stringify(ctx('finishesFromDetail(' + JSON.stringify(multiFinishCard) + ').list.map(f => f.key)')) ===
+  JSON.stringify(['normal', 'holofoil', 'reverse-holofoil', 'pokeball-pattern', 'masterball-pattern']),
+  ctx('finishesFromDetail(' + JSON.stringify(multiFinishCard) + ').list'));
+check('finishesFromDetail prices each finish (masterball $25, pokeball $5)',
+  ctx('finishesFromDetail(' + JSON.stringify(multiFinishCard) + ').list.find(f => f.key === "masterball-pattern").usd') === 25 &&
+  ctx('finishesFromDetail(' + JSON.stringify(multiFinishCard) + ').list.find(f => f.key === "pokeball-pattern").usd') === 5);
+check('finishesFromDetail gives a Cardmarket-only card a cardmarket finish (EUR 3.40, no USD) plus a cardmarket-holo finish (EUR 7.68)',
+  JSON.stringify(ctx('finishesFromDetail(' + JSON.stringify(cardmarketOnlyCard) + ')')) ===
+  JSON.stringify({ list: [{ key: 'cardmarket', label: 'Cardmarket avg', usd: null, eur: 3.4, low: null, mid: null, high: null, cmLow: null, cmTrend: null }, { key: 'cardmarket-holo', label: 'Cardmarket holo avg', usd: null, eur: 7.68, low: null, mid: null, high: null, cmLow: null, cmTrend: null }], usd: null, eur: 3.4, eurHolo: 7.68, source: 'cardmarket' }),
+  ctx('finishesFromDetail(' + JSON.stringify(cardmarketOnlyCard) + ')'));
+check('finishesFromDetail on a no-pricing card returns an empty list + source none',
+  JSON.stringify(ctx('finishesFromDetail(' + JSON.stringify(noPriceCard) + ')')) ===
+  JSON.stringify({ list: [], usd: null, eur: null, eurHolo: null, source: 'none' }));
+check('cardImageUrl falls back to the swsh4.5 asset folder for swsh4.5sv cards',
+  ctx('cardImageUrl(' + JSON.stringify(cardmarketOnlyCard) + ')') === 'https://assets.tcgdex.net/en/swsh/swsh4.5/SV014/high.webp',
+  ctx('cardImageUrl(' + JSON.stringify(cardmarketOnlyCard) + ')'));
+
+// 10. Variant name matching (v3: base-name search + client-side narrowing)
+check('basePokemonName strips a region prefix and parentheticals',
+  ctx('basePokemonName({ pokemon: "Calyrex (ice Rider)" })') === 'Calyrex' &&
+  ctx('basePokemonName({ pokemon: "Darmanitan (galarian)" })') === 'Darmanitan' &&
+  ctx('basePokemonName({ pokemon: "Charizard" })') === 'Charizard');
+check('variantNameMatches: Hisuian Arcanine V belongs to its regional entry',
+  ctx('variantNameMatches("Hisuian Arcanine V", entryById("Regional Forms::3"))') === true);
+check('variantNameMatches: a Galarian card does NOT belong to a Hisuian entry',
+  ctx('variantNameMatches("Galarian Articuno V", entryById("Regional Forms::3"))') === false);
+check('variantNameMatches: Mega Charizard X ex AND old M Charizard EX both belong to Mega Charizard',
+  ctx('variantNameMatches("Mega Charizard X ex", entryById("Mega / Gigantamax::29"))') === true &&
+  ctx('variantNameMatches("M Charizard EX", entryById("Mega / Gigantamax::29"))') === true &&
+  ctx('variantNameMatches("Primal Groudon EX", entryById("Mega / Gigantamax::75"))') === true);
+check('variantNameMatches: a plain Charizard is NOT a Mega Charizard card',
+  ctx('variantNameMatches("Charizard", entryById("Mega / Gigantamax::29"))') === false);
+check('variantNameMatches: Charizard VMAX belongs to Gigantamax Charizard, a V does not',
+  ctx('variantNameMatches("Charizard VMAX", entryById("Mega / Gigantamax::31"))') === true &&
+  ctx('variantNameMatches("Charizard V", entryById("Mega / Gigantamax::31"))') === false);
+check('variantNameMatches: Ice Rider Calyrex VMAX is not Shadow Rider Calyrex VMAX',
+  ctx('variantNameMatches("Ice Rider Calyrex VMAX", entryById("Mega / Gigantamax::22"))') === true &&
+  ctx('variantNameMatches("Shadow Rider Calyrex VMAX", entryById("Mega / Gigantamax::22"))') === false &&
+  ctx('variantNameMatches("Shadow Rider Calyrex VMAX", entryById("Mega / Gigantamax::23"))') === true);
+check('variantNameMatches: each Deoxys forme card belongs only to its own forme',
+  ctx('variantNameMatches("Deoxys Normal Forme", entryById("Other Formes::37"))') === true &&
+  ctx('variantNameMatches("Deoxys Defense Forme", entryById("Other Formes::37"))') === false &&
+  ctx('variantNameMatches("Deoxys Attack Forme", entryById("Other Formes::39"))') === true &&
+  ctx('variantNameMatches("Deoxys Speed Forme", entryById("Other Formes::39"))') === false);
+check('variantNameMatches: a generic card is a valid representative for a forme with no forme-named card',
+  ctx('variantNameMatches("Dialga", entryById("Other Formes::40"))') === true);
+
+// 11. Variant images
+check('variantImage: unique card image wins for Regional Forms (Hisuian Arcanine V)',
+  ctx('variantImage(entryById("Regional Forms::3")).kind') === 'card',
+  ctx('variantImage(entryById("Regional Forms::3"))'));
+check('variantImage: shared card image loses to the form sprite (Aegislash Shield Forme)',
+  ctx('variantImage(entryById("Other Formes::3")).kind') === 'form',
+  ctx('variantImage(entryById("Other Formes::3"))'));
+check('variantImage: shared Pocket card loses to the form sprite (Arceus Fire-Type)',
+  ctx('variantImage(entryById("Other Formes::9")).kind') === 'form',
+  ctx('variantImage(entryById("Other Formes::9"))'));
+check('variantImage: park entry shows the base sprite (Wooloo)',
+  ctx('variantImage(entryById("park::2")).kind') === 'sprite',
+  ctx('variantImage(entryById("park::2"))'));
+check('variantImage: Galarian Mr. Mime (park) shows the Galarian form sprite',
+  ctx('variantImage(entryById("park::11")).kind') === 'form',
+  ctx('variantImage(entryById("park::11"))'));
+
+// 12. Variant card fetch (mocked TCGdex; the stub returns the same card for any name search)
+const vCards = await vm.runInContext('fetchVariantCards(entryById("Regional Forms::3"))', sandbox);
+check('fetchVariantCards(Hisuian Arcanine V) returns the mocked card, dex-filtered',
+  vCards && Array.isArray(vCards.cards) && vCards.cards.length === 1 && vCards.cards[0].id === 'swsh12-090',
+  vCards && vCards.cards && vCards.cards.length);
+const vCardsMega = await vm.runInContext('fetchVariantCards(entryById("Mega / Gigantamax::29"))', sandbox);
+check('fetchVariantCards(Mega Charizard) does NOT return a non-Mega Arcanine card',
+  vCardsMega && Array.isArray(vCardsMega.cards) && vCardsMega.cards.length === 0,
+  vCardsMega && vCardsMega.cards && vCardsMega.cards.length);
+
+// 13. Per-finish toggling + value
+const beforeVal = ctx('collectionValue().usd');
+vm.runInContext('toggleFinish("Radiant Shiny::2", "holofoil");', sandbox);
+check('toggleFinish off: Radiant Alakazam is no longer owned and the finish is cleared',
+  ctx('entryById("Radiant Shiny::2").owned') === false &&
+  JSON.stringify(ctx('entryById("Radiant Shiny::2").finishes_owned')) === JSON.stringify({}));
+check('toggleFinish off: collection value drops by that finish price ($2.01)',
+  Math.abs(ctx('collectionValue().usd') - (beforeVal - 2.01)) < 0.001,
+  { before: beforeVal, after: ctx('collectionValue().usd') });
+vm.runInContext('toggleFinish("Radiant Shiny::2", "holofoil");', sandbox);
+check('toggleFinish on: Radiant Alakazam is owned again',
+  ctx('entryById("Radiant Shiny::2").owned') === true &&
+  JSON.stringify(ctx('entryById("Radiant Shiny::2").finishes_owned')) === JSON.stringify({ holofoil: true }));
+
+// 14. Search filter (unchanged from v1)
+vm.runInContext('query = "pika"; filter = "all";', sandbox);
+check('search "pika" finds Pikachu only',
+  JSON.stringify(ctx('filteredSpecies().map(s => s.display)')) === JSON.stringify(['Pikachu']));
+vm.runInContext('query = "59";', sandbox);
+check('search "59" finds Arcanine by dex',
+  JSON.stringify(ctx('filteredSpecies().map(s => s.display)')) === JSON.stringify(['Arcanine']));
+vm.runInContext('query = ""; filter = "need";', sandbox);
+check('filter "need" shows 3 species (Munchlax, Noctowl, Rockruff)',
+  ctx('filteredSpecies().length') === 3, ctx('filteredSpecies().length'));
+vm.runInContext('query = ""; filter = "all";', sandbox);
+
+// 15. Toggle persists (v1 behaviour, base entry with no finishes) — park
+// Wooloo is owned in the data and was not toggled off in the pre-seed.
+const before = ctx('entryById("park::2") ? entryById("park::2").owned : null');
+vm.runInContext('toggleEntry(entryById("park::2").id);', sandbox);
+const after = ctx('entryById("park::2").owned');
+check('toggle flips owned and persists to localStorage', before === true && after === false, { before, after });
+check('localStorage has updated state', JSON.parse(store.get('pokedex-tracker-v1')).entries.find(e => e.id === 'park::2').owned === false);
+vm.runInContext('toggleEntry(entryById("park::2").id);', sandbox);
+
+// 16. Scanner name extraction
+check('extractCardName strips a trailing HP amount',
+  ctx('extractCardName("Charizard 330 HP\\nStage 2\\nEvolves from Charmeleon")') === 'Charizard',
+  ctx('extractCardName("Charizard 330 HP\\nStage 2")'));
+check('extractCardName keeps a plain name',
+  ctx('extractCardName("Pikachu\\nBasic Pokémon")') === 'Pikachu');
+check('extractCardName keeps an ex suffix',
+  ctx('extractCardName("Mewtwo ex\\nBasic Pokémon")') === 'Mewtwo ex');
+check('extractCardName returns empty for unreadable text',
+  ctx('extractCardName("")') === '' && ctx('extractCardName("123\\n!!!")') === '');
+
+// 17. Finish picker renders
+vm.runInContext('openFinishPicker(' + JSON.stringify(tcgMockCard) + ', null, 59);', sandbox);
+const finishHtml = vm.runInContext('document.querySelector("#finishBody").innerHTML', sandbox);
+check('finish picker shows the finish name and its price',
+  typeof finishHtml === 'string' && finishHtml.indexOf('Holofoil') !== -1 && finishHtml.indexOf('$1.01') !== -1,
+  finishHtml && finishHtml.slice(0, 200));
+vm.runInContext('openFinishPicker(' + JSON.stringify(multiFinishCard) + ', null, 25);', sandbox);
+const finishHtml2 = vm.runInContext('document.querySelector("#finishBody").innerHTML', sandbox);
+check('finish picker shows pokeball and masterball patterns with prices',
+  typeof finishHtml2 === 'string' && finishHtml2.indexOf('Poké Ball pattern') !== -1 &&
+  finishHtml2.indexOf('$5.00') !== -1 && finishHtml2.indexOf('Master Ball pattern') !== -1 &&
+  finishHtml2.indexOf('$25.00') !== -1,
+  finishHtml2 && finishHtml2.slice(0, 300));
+
+// 18. TCGdex price parsing + species card fetch (mocked)
+const cards = await vm.runInContext('fetchSpeciesCards(SPECIES.find(s => s.id === 59))', sandbox);
+check('fetchSpeciesCards(Arcanine) returns the mocked card, dex-filtered', Array.isArray(cards) && cards.length === 1 && cards[0].id === 'swsh12-090', cards && cards.length);
+
+// 19. Render paths do not throw
+try {
+  vm.runInContext('render(); renderDrawer(); updateProgress();', sandbox);
+  check('render / renderDrawer / updateProgress do not throw', true);
+} catch (e) {
+  check('render / renderDrawer / updateProgress do not throw', false, String(e));
+}
+
+// 20. Duplicate ids are gone, and the merge still honours an OLD stored
+// state that carries the pre-v2 duplicate ids (Joseph's phone has one).
+check('all entry ids are unique in the data file',
+  new Set(fileEntries.map(e => e.id)).size === fileEntries.length,
+  { n: fileEntries.length, unique: new Set(fileEntries.map(e => e.id)).size });
+{
+  // Simulate his v1 stored state: take the v2 entries and strip the 'b'
+  // suffixes back off, recreating the old duplicate ids.
+  const oldEntries = JSON.parse(JSON.stringify(fileEntries)).map(e => {
+    const m = e.id.match(/^(.+::\d+)[b-z]$/);
+    if (m) e.id = m[1];
+    return e;
+  });
+  const savedStore = store.get('pokedex-tracker-v1');
+  store.set('pokedex-tracker-v1', JSON.stringify({ version: 1, entries: oldEntries }));
+  sandbox.__testCollection = JSON.parse(JSON.stringify(collectionJson));
+  vm.runInContext('loadState(__testCollection);', sandbox);
+  const basculin = ctx('entryById("Regional::4")');
+  const tatsugiri = ctx('entryById("Regional::4b")');
+  check('old-duplicate-id merge: Basculin (Regional::4) keeps owned=true',
+    basculin && basculin.pokemon === 'Basculin' && basculin.owned === true,
+    basculin && { pokemon: basculin.pokemon, owned: basculin.owned });
+  check('old-duplicate-id merge: Tatsugiri Stretchy (Regional::4b) keeps owned=false',
+    tatsugiri && tatsugiri.pokemon === 'Tatsugiri' && tatsugiri.owned === false,
+    tatsugiri && { pokemon: tatsugiri.pokemon, owned: tatsugiri.owned });
+  // Restore the real state.
+  store.set('pokedex-tracker-v1', savedStore);
+  sandbox.__testCollection = JSON.parse(JSON.stringify(collectionJson));
+  vm.runInContext('loadState(__testCollection);', sandbox);
+  check('state restored after the old-id merge test', ctx('state.entries.length') === 2104, ctx('state.entries.length'));
+}
+
+
+// 21. v3 data fixes: Regional Forms regions + Other Formes images (name-matched)
+check('Regional Forms regions fixed by the card name (Darumaka Galarian, Dugtrio Alolan, Electrode Hisuian)',
+  ctx('entryById("Regional Forms::9").region') === 'Galarian' &&
+  ctx('entryById("Regional Forms::12").region') === 'Alolan' &&
+  ctx('entryById("Regional Forms::13").region') === 'Hisuian' &&
+  ctx('entryById("Regional Forms::28").region') === 'Galarian' &&
+  ctx('entryById("Regional Forms::33").region') === 'Hisuian' &&
+  ctx('entryById("Regional Forms::51").region') === 'Hisuian' &&
+  ctx('entryById("Regional Forms::57").region') === 'Galarian');
+check('Regional Forms Zorua now has its own card, not Zoroark’s',
+  ctx('entryById("Regional Forms::59").tcg_card') === 'Hisuian Zorua',
+  ctx('entryById("Regional Forms::59") && entryById("Regional Forms::59").tcg_card'));
+check('Other Formes images fixed: Arceus, Cherrim, Eiscue, Meowstic, Palkia, Zebstrika',
+  ctx('entryById("Other Formes::13").tcg_card') === 'Arceus' &&
+  ctx('entryById("Other Formes::29").tcg_card') === 'Cherrim' &&
+  ctx('entryById("Other Formes::43").tcg_card') === 'Eiscue ex' &&
+  ctx('entryById("Other Formes::80").tcg_card') === 'Meowstic' &&
+  ctx('entryById("Other Formes::100").tcg_card') === 'Origin Forme Palkia' &&
+  ctx('entryById("Other Formes::145").tcg_card') === 'Zebstrika');
+check('Other Formes Deoxys formes each carry their own forme card (the rotation is fixed)',
+  ctx('entryById("Other Formes::36").tcg_card') === 'Deoxys Defense Forme' &&
+  ctx('entryById("Other Formes::37").tcg_card') === 'Deoxys Normal Forme' &&
+  ctx('entryById("Other Formes::38").tcg_card') === 'Deoxys Speed Forme' &&
+  ctx('entryById("Other Formes::39").tcg_card') === 'Deoxys Attack Forme');
+check('Other Formes has no card-less entries left',
+  ctx('state.entries.filter(e => e.tab === "Other Formes" && !e.tcg_card).length') === 0,
+  ctx('state.entries.filter(e => e.tab === "Other Formes" && !e.tcg_card).length'));
+check('Mega split: Sableye is Mega with its Tag Team card; Appletun is Gigantamax',
+  ctx('entryById("Mega / Gigantamax::117").variant') === 'Mega' &&
+  ctx('entryById("Mega / Gigantamax::117").tcg_card') === 'Mega Sableye & Tyranitar GX' &&
+  ctx('entryById("Mega / Gigantamax::13").variant') === 'Gigantamax' &&
+  ctx('entryById("Mega / Gigantamax::13").tab') === 'Gigantamax');
+check('Mega card images: the six mep promos and Deoxys VMAX / Mew VMAX now have an image',
+  ['Mega / Gigantamax::49', 'Mega / Gigantamax::58', 'Mega / Gigantamax::66',
+   'Mega / Gigantamax::85', 'Mega / Gigantamax::89', 'Mega / Gigantamax::93',
+   'Mega / Gigantamax::42', 'Mega / Gigantamax::104'].every(function (id) {
+    return ctx('entryById("' + id + '").image_url') != null;
+  }));
+
+// 22. Unown: all 28 letters have a form sprite and render an image
+check('Unown "!" and "?" now have form sprites (201-exclamation / 201-question)',
+  ctx('entryById("Alphabet::6").form_sprite_url') === 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/201-exclamation.png' &&
+  ctx('entryById("Alphabet::7").form_sprite_url') === 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/201-question.png');
+check('all 28 Unown letters have a form sprite and a card image',
+  ctx('state.entries.filter(e => e.tab === "Alphabet" && e.pokemon === "Unown" && e.variant).every(e => e.form_sprite_url && e.image_url)') === true);
+check('variantImage prefers the letter sprite for Unown (the letter is the identifier)',
+  ctx('variantImage(entryById("Alphabet::8")).kind') === 'form' &&
+  ctx('variantImage(entryById("Alphabet::6")).kind') === 'form');
+
+// 23. XY Evolutions: exactly the 10 cards from his sheet (IMAGE formulas, rows 3-5), all need
+check('XY Evolutions tab = 10 entries, all need, all with a card + image + price',
+  ctx('trackerEntries("xy").length') === 10 &&
+  ctx('trackerCount("xy")') === '0/10' &&
+  ctx('trackerEntries("xy").every(e => e.card_id && e.image_url && (e.price_usd != null || e.price_eur != null))') === true);
+check('XY Evolutions hunting list is the sheet’s 10 (Charizard, Ninetales, Poliwrath, Gyarados, Raichu, Magneton, Zapdos, Mew, Clefairy, Chansey)',
+  JSON.stringify(ctx('trackerEntries("xy").map(e => e.pokemon).sort()')) ===
+  JSON.stringify(['Chansey', 'Charizard', 'Clefairy', 'Gyarados', 'Magneton', 'Mew', 'Ninetales', 'Poliwrath', 'Raichu', 'Zapdos']));
+check('XY Evolutions Charizard (xy12-11) is $98.23 with holofoil + reverse-holofoil finishes',
+  ctx('entryById("xy evolutions::xy12-11").price_usd') === 98.23 &&
+  JSON.stringify(ctx('entryById("xy evolutions::xy12-11").finishes')) === JSON.stringify(['holofoil', 'reverse-holofoil']));
+
+// 24. Filter scoping (issues 1 + 2): the chips filter WITHIN the current tab and never navigate
+{
+  const viewEl = vm.runInContext('document.querySelector("#view")', sandbox);
+  const countRows = () => {
+    // A row div is <div class="trow..."> (space or quote after 'trow'); the
+    // inner trow-info / trow-name / trow-sub / trow-card / trow-price divs
+    // have a hyphen after 'trow' and must not be counted.
+    const html = vm.runInContext('document.querySelector("#view").innerHTML', sandbox);
+    return (typeof html === 'string' ? (html.match(/class="trow[\s"]/g) || []).length : -1);
+  };
+  vm.runInContext('currentView = { kind: "tracker", key: "other-formes" }; filter = "all";', sandbox);
+  vm.runInContext('renderTracker(document.querySelector("#view"), "other-formes");', sandbox);
+  check('renderTracker with filter=all shows all 146 Other Formes rows', countRows() === 146, countRows());
+  // File has 49 need / 97 owned, but the harness pre-seed toggled
+  // 'Other Formes::3' (Aegislash Shield Forme) off, so the runtime state
+  // has 50 need / 96 owned.
+  vm.runInContext('filter = "need";', sandbox);
+  vm.runInContext('renderTracker(document.querySelector("#view"), "other-formes");', sandbox);
+  check('renderTracker with filter=need shows only the 50 need rows, still on Other Formes', countRows() === 50, countRows());
+  check('filter=need on a tracker does not navigate away (currentView still the tracker)',
+    ctx('currentView.kind') === 'tracker' && ctx('currentView.key') === 'other-formes');
+  vm.runInContext('filter = "owned";', sandbox);
+  vm.runInContext('renderTracker(document.querySelector("#view"), "other-formes");', sandbox);
+  check('renderTracker with filter=owned shows only the 96 owned rows', countRows() === 96, countRows());
+  vm.runInContext('setFilter("all");', sandbox);
+  check('setFilter("all") resets the filter and the chip state without navigating',
+    ctx('filter') === 'all' && ctx('currentView.kind') === 'tracker' && ctx('currentView.key') === 'other-formes');
+  vm.runInContext('filter = "all"; currentView = { kind: "home" };', sandbox);
+}
+
+// 25. Reverse holo on the main Pokedex (issue 9)
+const midLowCard = {
+  id: 'sv05-051', name: 'Testmon', dexId: [25],
+  set: { name: 'Test Set', id: 'sv05' }, rarity: 'Common',
+  image: 'https://assets.tcgdex.net/en/sv/sv05/051',
+  variants: { normal: true, holo: false, reverse: true, firstEdition: false },
+  pricing: {
+    tcgplayer: {
+      unit: 'USD',
+      normal: { marketPrice: null, midPrice: 0.3, lowPrice: 0.05 },
+      'reverse-holofoil': { marketPrice: null, midPrice: 0.75, lowPrice: 0.2 },
+    },
+    cardmarket: { unit: 'EUR', avg: 0.17 },
+  },
+};
+check('finishesFromDetail falls back to mid price when market price is null (reverse holo $0.75)',
+  ctx('finishesFromDetail(' + JSON.stringify(midLowCard) + ').list.find(f => f.key === "reverse-holofoil").usd') === 0.75 &&
+  ctx('finishesFromDetail(' + JSON.stringify(midLowCard) + ').list.find(f => f.key === "normal").usd') === 0.3);
+const pricelessReverseCard = {
+  id: 'sv08-020', name: 'Castform', dexId: [351],
+  set: { name: 'Test Set', id: 'sv08' }, rarity: 'Common',
+  image: 'https://assets.tcgdex.net/en/sv/sv08/020',
+  variants: { normal: true, holo: false, reverse: true, firstEdition: false },
+  pricing: { tcgplayer: { unit: 'USD', normal: { marketPrice: 0.1 } }, cardmarket: null },
+};
+check('finishesFromDetail lists a reverse holo the card has even with no reverse price at all',
+  JSON.stringify(ctx('finishesFromDetail(' + JSON.stringify(pricelessReverseCard) + ').list.map(f => f.key)')) ===
+  JSON.stringify(['normal', 'reverse-holofoil']) &&
+  ctx('finishesFromDetail(' + JSON.stringify(pricelessReverseCard) + ').list.find(f => f.key === "reverse-holofoil").usd') === null);
+check('cardGridHtml shows the reverse holo finish inline with its price and a toggle',
+  (() => {
+    const h = vm.runInContext('cardGridHtml([' + JSON.stringify(multiFinishCard) + '], 25)', sandbox);
+    return typeof h === 'string' && h.indexOf('Reverse holo') !== -1 && h.indexOf('$1.50') !== -1 &&
+      h.indexOf('data-finish="reverse-holofoil"') !== -1 && h.indexOf('Poké Ball pattern') !== -1;
+  })());
+check('cardImageUrl falls back to the swsh12.5 asset folder for swsh12.5gg cards',
+  ctx('cardImageUrl({ id: "swsh12.5gg-GG45", image: null })') === 'https://assets.tcgdex.net/en/swsh/swsh12.5/GG45/high.webp',
+  ctx('cardImageUrl({ id: "swsh12.5gg-GG45", image: null })'));
+
+
+// 26. Item 10: IMAGE-formula merge — the sheet's linked print wins (Mega/Gigantamax),
+// and the two imageless Radiant Shiny rows resolve to their Radiant cards.
+check('item 10: Mega print corrections — the sheet IMAGE print replaces the name-search fallback',
+  ctx('entryById("Mega / Gigantamax::16").card_id') === 'xy12-22' &&   // Blastoise: Generations g1-18 -> XY Evolutions
+  ctx('entryById("Mega / Gigantamax::30").card_id') === 'me02.5-022' && // Charizard Y: TCG Pocket B1a-014 -> Mega Evolution set
+  ctx('entryById("Mega / Gigantamax::92").card_id') === 'me02-084' &&   // Lopunny: TCG Pocket B1a-042 -> Mega Evolution set
+  ctx('entryById("Mega / Gigantamax::42").card_id') === 'swshp-SWSH267' && // Deoxys VMAX: Galarian Gallery -> SWSH promo
+  ctx('entryById("Mega / Gigantamax::108").card_id') === 'swsh1-80' &&  // Morpeko VMAX: Shining Fates -> base set
+  ctx('entryById("Mega / Gigantamax::114").card_id') === 'swsh7-111' && // Rayquaza VMAX: Crown Zenith -> Evolving Skies
+  ctx('entryById("Mega / Gigantamax::149").card_id') === 'swshp-SWSH264'); // Zeraora VMAX: Crown Zenith -> SWSH promo
+check('item 10: the corrected prints carry a real price (the two Pocket cards had none)',
+  ctx('entryById("Mega / Gigantamax::30").price_usd') === 5.99 &&
+  ctx('entryById("Mega / Gigantamax::92").price_usd') === 0.65);
+check('item 10: Radiant Shiny is now fully imaged — Charjabug and Jirachi got their Radiant cards',
+  ctx('entryById("Radiant Shiny::26").card_id') === 'swsh12.5-051' &&
+  ctx('entryById("Radiant Shiny::26").tcg_card') === 'Radiant Charjabug' &&
+  ctx('entryById("Radiant Shiny::98").card_id') === 'swsh12-120' &&
+  ctx('entryById("Radiant Shiny::98").tcg_card') === 'Radiant Jirachi' &&
+  ctx('entryById("Radiant Shiny::26").image_url') != null &&
+  ctx('entryById("Radiant Shiny::98").image_url') != null &&
+  ctx('state.entries.filter(e => e.tab === "Radiant Shiny" && !e.card_id).length') === 0);
+check('item 10: the two Radiant cards are owned, so their holofoil finish is seeded owned',
+  ctx('entryById("Radiant Shiny::26").owned') === true &&
+  ctx('entryById("Radiant Shiny::98").owned') === true &&
+  ctx('entryById("Radiant Shiny::26").finishes_owned.holofoil') === true);
+
+// 27. v4: Dex look — Generations, counts, ring, badge codes, Cardmarket
+// per finish, full price ranges, card-grid badges, bottom-nav views.
+const cmRangeCard = {
+  id: 'swsh4.5sv-SV014', name: 'Appletun', dexId: [842],
+  set: { name: 'Shining Fates', id: 'swsh4.5sv' }, rarity: 'Shiny Rare',
+  image: null,
+  pricing: { tcgplayer: null, cardmarket: { unit: 'EUR', avg: 0.4, 'avg-holo': 1.8, trend: 0.5, 'trend-holo': 2.0, low: 0.3, 'low-holo': 1.5 } },
+};
+const rangeCard = {
+  id: 'sv05-051', name: 'Testmon', dexId: [25],
+  set: { name: 'Test Set', id: 'sv05' }, rarity: 'Common',
+  image: 'https://assets.tcgdex.net/en/sv/sv05/051',
+  variants: { normal: true, holo: false, reverse: true, firstEdition: false },
+  pricing: {
+    tcgplayer: {
+      unit: 'USD',
+      normal: { marketPrice: 1.0, lowPrice: 0.5, midPrice: 0.8, highPrice: 2.0 },
+      'reverse-holofoil': { marketPrice: 3.0, lowPrice: 2.0, midPrice: 2.5, highPrice: 4.0 },
+    },
+    cardmarket: { unit: 'EUR', avg: 0.9, 'avg-holo': 1.5, trend: 1.0, 'trend-holo': 1.6, low: 0.7, 'low-holo': 1.2 },
+  },
+};
+check('v4: GENERATIONS = 9, I 1–151 … IX 906–1025',
+  ctx('GENERATIONS.length') === 9 &&
+  JSON.stringify(ctx('GENERATIONS[0]')) === JSON.stringify({ name: 'Generation I', from: 1, to: 151 }) &&
+  JSON.stringify(ctx('GENERATIONS[8]')) === JSON.stringify({ name: 'Generation IX', from: 906, to: 1025 }));
+check('v4: generationOf maps dex numbers to the right generation (boundaries)',
+  ctx('generationOf(1).name') === 'Generation I' &&
+  ctx('generationOf(151).name') === 'Generation I' &&
+  ctx('generationOf(152).name') === 'Generation II' &&
+  ctx('generationOf(905).name') === 'Generation VIII' &&
+  ctx('generationOf(906).name') === 'Generation IX' &&
+  ctx('generationOf(1025).name') === 'Generation IX');
+check('v4: completed = 1022 species with at least one owned card, mastered = 661 with nothing left',
+  ctx('completedCount()') === 1022 && ctx('masteredCount()') === 661,
+  { completed: ctx('completedCount()'), mastered: ctx('masteredCount()') });
+check('v4: ringHtml renders an SVG ring whose label is the percent (50% at half, 100% at full, 0% at none)',
+  ctx('ringHtml(0.5, 96, "half")').indexOf('50%') !== -1 &&
+  ctx('ringHtml(0.5, 96, "half")').indexOf('<svg') !== -1 &&
+  ctx('ringHtml(1, 96, "full")').indexOf('100%') !== -1 &&
+  ctx('ringHtml(0, 96, "none")').indexOf('0%') !== -1);
+check('v4: finishBadgeCode gives short badge codes (N, H, R⁺, PB, MB, CM, CMH)',
+  ctx('finishBadgeCode("normal")') === 'N' &&
+  ctx('finishBadgeCode("holofoil")') === 'H' &&
+  ctx('finishBadgeCode("reverse-holofoil")') === 'R⁺' &&
+  ctx('finishBadgeCode("pokeball-pattern")') === 'PB' &&
+  ctx('finishBadgeCode("masterball-pattern")') === 'MB' &&
+  ctx('finishBadgeCode("cardmarket")') === 'CM' &&
+  ctx('finishBadgeCode("cardmarket-holo")') === 'CMH');
+check('v4: cardMarketForFinish picks the normal avg/trend/low for normal finishes and the holo set for holo finishes',
+  JSON.stringify(ctx('cardMarketForFinish(' + JSON.stringify(cmRangeCard) + ', "normal")')) === JSON.stringify({ avg: 0.4, trend: 0.5, low: 0.3 }) &&
+  JSON.stringify(ctx('cardMarketForFinish(' + JSON.stringify(cmRangeCard) + ', "holofoil")')) === JSON.stringify({ avg: 1.8, trend: 2.0, low: 1.5 }) &&
+  JSON.stringify(ctx('cardMarketForFinish(' + JSON.stringify(cmRangeCard) + ', "reverse-holofoil")')) === JSON.stringify({ avg: 1.8, trend: 2.0, low: 1.5 }) &&
+  JSON.stringify(ctx('cardMarketForFinish({pricing:null}, "normal")')) === JSON.stringify({ avg: null, trend: null, low: null }));
+check('v4: finishesFromDetail carries the full TCGplayer range (low/mid/high) on each finish',
+  (() => {
+    const f = ctx('finishesFromDetail(' + JSON.stringify(rangeCard) + ').list.find(f => f.key === "normal")');
+    const r = ctx('finishesFromDetail(' + JSON.stringify(rangeCard) + ').list.find(f => f.key === "reverse-holofoil")');
+    return f && f.usd === 1.0 && f.low === 0.5 && f.mid === 0.8 && f.high === 2.0 && f.eur === 0.9 &&
+      r && r.usd === 3.0 && r.low === 2.0 && r.mid === 2.5 && r.high === 4.0;
+  })());
+check('v4: finishesFromDetail carries the Cardmarket range (cmLow/cmTrend) on Cardmarket finishes',
+  (() => {
+    const list = ctx('finishesFromDetail(' + JSON.stringify(cmRangeCard) + ').list');
+    const cm = list.find(f => f.key === 'cardmarket');
+    const cmh = list.find(f => f.key === 'cardmarket-holo');
+    return cm && cm.cmLow === 0.3 && cm.cmTrend === 0.5 && cm.eur === 0.4 &&
+      cmh && cmh.cmLow === 1.5 && cmh.cmTrend === 2.0 && cmh.eur === 1.8;
+  })());
+check('v4: cardGridHtml shows a Dex finish badge on each card tile',
+  (() => {
+    const h = vm.runInContext('cardGridHtml([' + JSON.stringify(multiFinishCard) + '], 25)', sandbox);
+    return typeof h === 'string' && h.indexOf('finish-badge') !== -1 && h.indexOf('Poké Ball pattern') !== -1;
+  })());
+check('v4: cardGridHtml shows the owned checkmark on an owned card (Pikachu sv03.5-025 is owned in the seeded state)',
+  (() => {
+    const h = vm.runInContext('cardGridHtml([' + JSON.stringify(multiFinishCard) + '], 25)', sandbox);
+    return typeof h === 'string' && h.indexOf('owned-check') !== -1;
+  })());
+check('v4: renderDashboard produces the overview (registered, completed, mastered, value)',
+  (() => {
+    const h = vm.runInContext('(function(){ var v = { innerHTML: "", querySelectorAll: function () { return []; } }; renderDashboard(v); return v.innerHTML; })()', sandbox);
+    return typeof h === 'string' && h.indexOf('Dashboard') !== -1 && h.indexOf('Pokémon registered') !== -1 &&
+      h.indexOf('Completed') !== -1 && h.indexOf('Mastered') !== -1 && h.indexOf('Collection value') !== -1;
+  })());
+check('v4: renderExpansions lists the variant trackers',
+  (() => {
+    const h = vm.runInContext('(function(){ var v = { innerHTML: "", querySelectorAll: function () { return []; } }; renderExpansions(v); return v.innerHTML; })()', sandbox);
+    return typeof h === 'string' && h.indexOf('Expansions') !== -1 && h.indexOf('Regional Forms') !== -1 &&
+      h.indexOf('Mega') !== -1 && h.indexOf('Gigantamax') !== -1;
+  })());
+
+console.log(failures.length === 0 ? '\nALL PASS' : '\nFAILURES: ' + failures.join(', '));
+process.exit(failures.length === 0 ? 0 : 1);

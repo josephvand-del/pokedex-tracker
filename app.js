@@ -1,4 +1,4 @@
-/* Pokedex Tracker v3 — Dex-style TCG tracker.
+/* Pokedex Tracker v4 — Dex-style TCG tracker.
    Data: PokeAPI (species) + TCGdex (cards/prices), both free, no keys.
    Collection seeds from data/collection.json (Joseph's sheet import) and
    lives in localStorage after that. v2 added: per-finish collecting
@@ -11,7 +11,16 @@
    for the variant (base-name search + client-side narrowing), reverse
    holo is surfaced inline on the species card grid with a price and a
    collect toggle, and finishes without a market price fall back to
-   mid/low price or show price-less so none is hidden. */
+   mid/low price or show price-less so none is hidden. v4 refines the
+   look to match the Dex app (home stats card with % ring, Generation
+   sections, type-tinted grid cards, detail stats card with ring and
+   Card/Cameo/Grid/Split tabs, card detail with a Variant dropdown, an
+   Owned stepper and a multi-source PRICES section, bottom nav), and
+   every finish now carries its full price range (TCGplayer low/mid/high,
+   Cardmarket trend/low) so the card detail can show several price
+   options. No third free no-key pricing source exists: CardTrader
+   returns 401 without a token and PokemonTCG.io requires a key, so the
+   PRICES section shows TCGplayer + Cardmarket with their ranges. */
 'use strict';
 
 var TCG = 'https://api.tcgdex.net/v2/en';
@@ -21,7 +30,7 @@ var LS_CACHE = 'pokedex-tracker-cards-v1';
 var LS_THEME = 'pokedex-tracker-theme';
 var CARD_CACHE_TTL = 24 * 3600 * 1000;
 var CARD_CACHE_MAX = 600;
-var APP_VERSION = 3;
+var APP_VERSION = 4;
 
 var SPECIES = [];
 var NEEDS_REVIEW = [];
@@ -48,19 +57,52 @@ var FINISH_LABELS = {
 var FINISH_ORDER = ['normal', 'holofoil', 'reverse-holofoil', '1st-edition-holofoil',
   'unlimited-holofoil', 'pokeball-pattern', 'masterball-pattern',
   '1st-edition', 'unlimited', 'cardmarket', 'cardmarket-holo'];
+/* Short badge codes for the finish pill on a card tile (Dex shows "N
+   Normal", "R⁺ Reverse Holo", …). */
+var FINISH_BADGE = {
+  'normal': 'N', 'holofoil': 'H', 'reverse-holofoil': 'R⁺',
+  '1st-edition-holofoil': '1H', 'unlimited-holofoil': 'UH',
+  'pokeball-pattern': 'PB', 'masterball-pattern': 'MB',
+  '1st-edition': '1', 'unlimited': 'U',
+  'cardmarket': 'CM', 'cardmarket-holo': 'CMH'
+};
+function finishBadgeCode(k) {
+  if (FINISH_BADGE[k]) return FINISH_BADGE[k];
+  return String(k).charAt(0).toUpperCase();
+}
 function finishLabel(k) {
   if (FINISH_LABELS[k]) return FINISH_LABELS[k];
   return String(k).replace(/-/g, ' ').replace(/\b\w/g, function (c) { return c.toUpperCase(); });
 }
-/* Every finish TCGdex lists for a card, with its own price.
-   TCGplayer keys are the finishes (USD market price); Cardmarket gives
-   avg (normal) and avg-holo (holo) in EUR. Cards with no TCGplayer
-   finishes but a Cardmarket avg get a Cardmarket finish instead.
-   A finish with no market price falls back to mid, then low price, so it
-   is still listed with a price instead of being hidden; and a finish the
-   card actually has (its `variants` object: normal / holo / reverse /
-   firstEdition) is listed even when TCGdex has no price for it at all,
-   with no price shown — so reverse holo is never silently missing. */
+/* Every finish TCGdex lists for a card, with its own price AND its full
+   price range. TCGplayer keys are the finishes (USD market price);
+   Cardmarket gives avg (normal) and avg-holo (holo) in EUR. Each finish
+   object carries the same shape so the card detail can show several
+   price options per source:
+     { key, label, usd, eur, low, mid, high, cmLow, cmTrend }
+   - low/mid/high: TCGplayer lowPrice/midPrice/highPrice (USD) for that
+     finish, null when TCGdex has none.
+   - cmLow/cmTrend: Cardmarket low/trend (EUR) for the Cardmarket
+     finishes, null for TCGplayer finishes.
+   Cards with no TCGplayer finishes but a Cardmarket avg get a Cardmarket
+   finish instead. A finish with no market price falls back to mid, then
+   low price, so it is still listed with a price instead of being hidden;
+   and a finish the card actually has (its `variants` object: normal /
+   holo / reverse / firstEdition) is listed even when TCGdex has no price
+   for it at all, with no price shown — so reverse holo is never
+   silently missing. */
+function mkFinish(key, usd, eur, low, mid, high, cmLow, cmTrend) {
+  return {
+    key: key, label: finishLabel(key),
+    usd: usd == null ? null : usd,
+    eur: eur == null ? null : eur,
+    low: low == null ? null : low,
+    mid: mid == null ? null : mid,
+    high: high == null ? null : high,
+    cmLow: cmLow == null ? null : cmLow,
+    cmTrend: cmTrend == null ? null : cmTrend
+  };
+}
 function finishesFromDetail(d) {
   var p = (d && d.pricing) || {};
   var tcp = p.tcgplayer || {};
@@ -76,7 +118,7 @@ function finishesFromDetail(d) {
       var eur = null;
       if (k === 'normal' && cm.avg != null) eur = cm.avg;
       if (k === 'holofoil' && cm['avg-holo'] != null) eur = cm['avg-holo'];
-      list.push({ key: k, label: finishLabel(k), usd: price, eur: eur });
+      list.push(mkFinish(k, price, eur, v.lowPrice, v.midPrice, v.highPrice, null, null));
     }
   });
   // Finishes the card has but TCGdex prices none of: list them price-less
@@ -91,11 +133,11 @@ function finishesFromDetail(d) {
     var eur = null;
     if (k === 'normal' && cm.avg != null) eur = cm.avg;
     if (k === 'holofoil' && cm['avg-holo'] != null) eur = cm['avg-holo'];
-    list.push({ key: k, label: finishLabel(k), usd: null, eur: eur });
+    list.push(mkFinish(k, null, eur, null, null, null, null, null));
   });
   if (!list.length && (cm.avg != null || cm['avg-holo'] != null)) {
-    if (cm.avg != null) list.push({ key: 'cardmarket', label: 'Cardmarket avg', usd: null, eur: cm.avg });
-    if (cm['avg-holo'] != null) list.push({ key: 'cardmarket-holo', label: 'Cardmarket holo avg', usd: null, eur: cm['avg-holo'] });
+    if (cm.avg != null) list.push(mkFinish('cardmarket', null, cm.avg, null, null, null, cm.low, cm.trend));
+    if (cm['avg-holo'] != null) list.push(mkFinish('cardmarket-holo', null, cm['avg-holo'], null, null, null, cm['low-holo'], cm['trend-holo']));
   }
   list.sort(function (a, b) {
     var ia = FINISH_ORDER.indexOf(a.key), ib = FINISH_ORDER.indexOf(b.key);
@@ -308,6 +350,60 @@ function collectionValue() {
   return { usd: usd, eur: eur, pricedUsd: pricedUsd, pricedEur: pricedEur };
 }
 
+/* ---------- generations + home stats (Dex look) ---------- */
+var GENERATIONS = [
+  { name: 'Generation I', from: 1, to: 151 },
+  { name: 'Generation II', from: 152, to: 251 },
+  { name: 'Generation III', from: 252, to: 386 },
+  { name: 'Generation IV', from: 387, to: 493 },
+  { name: 'Generation V', from: 494, to: 649 },
+  { name: 'Generation VI', from: 650, to: 721 },
+  { name: 'Generation VII', from: 722, to: 809 },
+  { name: 'Generation VIII', from: 810, to: 905 },
+  { name: 'Generation IX', from: 906, to: 1025 }
+];
+function generationOf(id) {
+  for (var i = 0; i < GENERATIONS.length; i++) {
+    if (id >= GENERATIONS[i].from && id <= GENERATIONS[i].to) return GENERATIONS[i];
+  }
+  return GENERATIONS[GENERATIONS.length - 1];
+}
+/* Completed: a species with at least one owned card/variant entry.
+   Mastered: a species where every entry for it (base + all variants) is
+   owned — nothing left to find for that species. */
+function completedCount() {
+  var byDex = {};
+  state.entries.forEach(function (e) {
+    if (e.owned && e.dex && e.dex >= 1 && e.dex <= 1025) byDex[e.dex] = true;
+  });
+  return Object.keys(byDex).length;
+}
+function masteredCount() {
+  var byDex = {};
+  state.entries.forEach(function (e) {
+    if (!e.dex || e.dex < 1 || e.dex > 1025) return;
+    (byDex[e.dex] = byDex[e.dex] || []).push(e);
+  });
+  var n = 0;
+  Object.keys(byDex).forEach(function (d) {
+    var list = byDex[d];
+    if (list.length && list.every(function (e) { return e.owned; })) n++;
+  });
+  return n;
+}
+/* SVG progress ring (Dex-style): pct 0..1, size in px. The ring is a
+   background circle + a foreground arc; the % sits in the middle. */
+function ringHtml(pct, size, label) {
+  size = size || 96;
+  var r = (size - 12) / 2, c = 2 * Math.PI * r;
+  var p = Math.max(0, Math.min(1, pct));
+  var dash = (c * p).toFixed(1) + ' ' + c.toFixed(1);
+  return '<svg class="ring" width="' + size + '" height="' + size + '" viewBox="0 0 ' + size + ' ' + size + '" aria-label="' + esc(label || '') + '">' +
+    '<circle cx="' + size / 2 + '" cy="' + size / 2 + '" r="' + r + '" fill="none" stroke="var(--ring-track)" stroke-width="9"/>' +
+    '<circle cx="' + size / 2 + '" cy="' + size / 2 + '" r="' + r + '" fill="none" stroke="var(--ring)" stroke-width="9" stroke-linecap="round" stroke-dasharray="' + dash + '" transform="rotate(-90 ' + size / 2 + ' ' + size / 2 + ')"/>' +
+    '<text x="50%" y="50%" dominant-baseline="central" text-anchor="middle" class="ring-text">' + Math.round(p * 1000) / 10 + '%</text></svg>';
+}
+
 /* ---------- variant images ---------- */
 /* The variant's own image: the variant card when it depicts that variant,
    else the variant form's sprite (PokeAPI), else the card image, else the
@@ -349,16 +445,31 @@ function setFilter(f) {
     c.classList.toggle('active', c.getAttribute('data-filter') === f);
   });
 }
+/* Refresh the numbers on the Dex stats card (home) and the value card.
+   Every write is guarded: the stats card only exists while the home view
+   is showing, and updateProgress is also called from tracker views. */
 function updateProgress() {
   var owned = 0, need = 0;
   state.entries.forEach(function (e) { if (e.owned) owned++; else need++; });
-  $('#statSpecies').textContent = speciesOwnedCount() + '/1025';
-  $('#statOwned').textContent = owned;
-  $('#statNeed').textContent = need;
+  var reg = speciesOwnedCount();
+  var comp = completedCount();
+  var mast = masteredCount();
   var v = collectionValue();
-  $('#statValue').textContent = '$' + Math.round(v.usd).toLocaleString();
-  $('#statValue').title = 'Sum of TCGplayer market prices for ' + v.pricedUsd + ' owned finishes' +
-    (v.eur > 0 ? ' + €' + Math.round(v.eur).toLocaleString() + ' Cardmarket (' + v.pricedEur + ' finishes)' : '');
+  var valUsd = '$' + Math.round(v.usd).toLocaleString();
+  function setText(id, txt) { var el = $(id); if (el) el.textContent = txt; }
+  function setHtml(id, html) { var el = $(id); if (el) el.innerHTML = html; }
+  setText('#statRegNum', String(reg));
+  setText('#statRegPct', (Math.round(reg / 1025 * 1000) / 10) + '%');
+  setText('#statCompleted', 'Completed  ' + comp + ' of 1,025');
+  setText('#statMastered', 'Mastered  ' + mast + ' of 1,025');
+  setText('#statValueNum', valUsd);
+  setText('#statValueSub', v.pricedUsd + ' owned finishes priced · ' + need + ' cards to find');
+  setText('#statNeedsNum', String(need));
+  setHtml('#statRingWrap', ringHtml(reg / 1025, 96, 'Registered ' + reg + ' of 1025'));
+  var cb = $('#statCompletedFill');
+  if (cb) cb.style.width = (comp / 1025 * 100) + '%';
+  var mb = $('#statMasteredFill');
+  if (mb) mb.style.width = (mast / 1025 * 100) + '%';
 }
 
 var TRACKERS = [
@@ -442,7 +553,90 @@ function render() {
   else if (currentView.kind === 'needs') renderNeeds(view);
   else if (currentView.kind === 'cardsearch') renderCardSearch(view, currentView.q);
   else if (currentView.kind === 'review') renderReview(view);
+  else if (currentView.kind === 'dashboard') renderDashboard(view);
+  else if (currentView.kind === 'expansions') renderExpansions(view);
   updateCardSearchRow();
+  setBottomNav();
+}
+
+/* Bottom nav (Dex): Dashboard, Pokédex, Expansions, Folders, Search.
+   Pokédex = home; Expansions = the variant trackers; Folders = Needs
+   list; Search focuses the search box; Dashboard = overview. */
+function setBottomNav() {
+  var map = { home: 'pokedex', tracker: 'expansions', needs: 'folders', dashboard: 'dashboard', expansions: 'expansions', review: 'folders', cardsearch: 'search' };
+  var active = map[currentView.kind] || 'pokedex';
+  document.querySelectorAll('#bottomNav .bnav-btn').forEach(function (b) {
+    b.classList.toggle('active', b.getAttribute('data-nav') === active);
+  });
+}
+function goNav(key) {
+  setFilter('all');
+  if (key === 'pokedex') currentView = { kind: 'home' };
+  else if (key === 'dashboard') currentView = { kind: 'dashboard' };
+  else if (key === 'expansions') currentView = { kind: 'expansions' };
+  else if (key === 'folders') currentView = { kind: 'needs' };
+  else if (key === 'search') {
+    currentView = { kind: 'home' };
+    render();
+    var si = $('#search');
+    if (si) { si.focus(); si.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    window.scrollTo(0, 0);
+    return;
+  }
+  render();
+  window.scrollTo(0, 0);
+}
+function renderDashboard(view) {
+  var reg = speciesOwnedCount();
+  var comp = completedCount();
+  var mast = masteredCount();
+  var v = collectionValue();
+  var need = state.entries.filter(function (e) { return !e.owned; }).length;
+  var html = '<h2 class="view-title">Dashboard</h2>' +
+    '<p class="view-sub">Your collection at a glance.</p>' +
+    '<div class="dash-grid">' +
+    '<div class="dash-card"><div class="dash-num">' + reg + ' / 1,025</div><div class="dash-label">Pokémon registered</div>' +
+    '<div class="dash-bar"><div class="dash-fill" style="width:' + (reg / 1025 * 100) + '%"></div></div></div>' +
+    '<div class="dash-card"><div class="dash-num">' + comp + ' / 1,025</div><div class="dash-label">Completed — at least one card owned</div>' +
+    '<div class="dash-bar"><div class="dash-fill" style="width:' + (comp / 1025 * 100) + '%"></div></div></div>' +
+    '<div class="dash-card"><div class="dash-num">' + mast + ' / 1,025</div><div class="dash-label">Mastered — nothing left for that species</div>' +
+    '<div class="dash-bar"><div class="dash-fill" style="width:' + (mast / 1025 * 100) + '%"></div></div></div>' +
+    '<div class="dash-card"><div class="dash-num">$' + Math.round(v.usd).toLocaleString() + '</div><div class="dash-label">Collection value · ' + v.pricedUsd + ' owned finishes priced</div></div>' +
+    '<div class="dash-card"><div class="dash-num">' + need + '</div><div class="dash-label">Cards still to find</div></div>' +
+    '<div class="dash-card"><div class="dash-num">' + NEEDS_REVIEW.length + '</div><div class="dash-label">Rows needing review</div></div>' +
+    '</div>' +
+    '<div class="dash-actions">' +
+    '<button class="dash-btn" id="dashScan">📷 Scan a card</button>' +
+    '<button class="dash-btn" id="dashNeeds">◎ View needs list</button>' +
+    '<button class="dash-btn" id="dashReview">⚠ Review needed</button>' +
+    '</div>';
+  view.innerHTML = html;
+  $('#resultCount').textContent = '';
+  var s = $('#dashScan'); if (s) s.addEventListener('click', openScanner);
+  var n = $('#dashNeeds'); if (n) n.addEventListener('click', function () { goNav('folders'); });
+  var r = $('#dashReview'); if (r) r.addEventListener('click', function () { currentView = { kind: 'review' }; render(); window.scrollTo(0, 0); });
+}
+function renderExpansions(view) {
+  var html = '<h2 class="view-title">Expansions</h2>' +
+    '<p class="view-sub">Variant trackers — tap one to open it.</p><div class="row-list">';
+  TRACKERS.forEach(function (t) {
+    if (t.key === 'tcg-cards' && trackerEntries('tcg-cards').length === 0) return;
+    html += '<div class="trow exp-row" data-tracker="' + esc(t.key) + '">' +
+      '<div class="trow-info"><div class="trow-name">' + esc(t.label) + '</div>' +
+      '<div class="trow-sub">' + esc(trackerCount(t.key)) + ' owned</div></div>' +
+      '<span class="exp-arrow">›</span></div>';
+  });
+  html += '</div>';
+  view.innerHTML = html;
+  $('#resultCount').textContent = '';
+  view.querySelectorAll('.exp-row').forEach(function (row) {
+    row.addEventListener('click', function () {
+      setFilter('all');
+      currentView = { kind: 'tracker', key: row.getAttribute('data-tracker') };
+      render();
+      window.scrollTo(0, 0);
+    });
+  });
 }
 
 function updateCardSearchRow() {
@@ -471,28 +665,90 @@ function filteredSpecies() {
   });
 }
 
+/* Dex-style home: a stats card carousel (Registered + ring, then
+   collection value), carousel dots + View All, then the Pokedex split
+   into Generation sections. Each species card sits on a soft tint of
+   its primary type, with the dex number top-right and the name below —
+   no type badges on the grid (the tint is the type). The owned dot
+   stays top-left so owned vs need is still visible at a glance. */
 function renderHome(view) {
   var list = filteredSpecies();
   var base = alphabetBase();
-  var html = '<h2 class="view-title">Pokédex</h2>' +
-    '<p class="view-sub">Tap a Pokémon to see every TCG card for it, with prices. ' +
-    speciesOwnedCount() + ' of 1025 registered.</p>';
-  html += '<div class="grid">';
-  list.forEach(function (s) {
-    var owned = base[s.id] ? base[s.id].owned : false;
-    html += '<div class="species-card' + (owned ? ' owned' : '') + '" data-dex="' + s.id + '" role="button" tabindex="0">' +
-      '<span class="dot ' + (owned ? 'owned' : 'need') + '"></span>' +
-      '<img src="' + SPRITE(s.id) + '" alt="' + esc(s.display) + '" loading="lazy">' +
-      '<div class="species-dex">#' + String(s.id).padStart(4, '0') + '</div>' +
-      '<div class="species-name">' + esc(s.display) + '</div>' +
-      '<div class="type-row">' + s.types.map(function (t) {
-        return '<span class="type-badge type-' + t + '">' + t + '</span>';
-      }).join('') + '</div></div>';
-  });
-  html += '</div>';
-  if (!list.length) html += '<p class="empty-note">No Pokémon match that search.</p>';
+  var reg = speciesOwnedCount();
+  var comp = completedCount();
+  var mast = masteredCount();
+  var v = collectionValue();
+  var need = state.entries.filter(function (e) { return !e.owned; }).length;
+  var html = '<div class="stat-carousel" id="statCarousel">' +
+    '<div class="stat-card">' +
+      '<div class="stat-card-top">' +
+        '<div class="stat-reg"><div class="stat-reg-num" id="statRegNum">' + reg + '</div>' +
+        '<div class="stat-reg-of"><span class="stat-reg-label">Registered</span> of 1,025<br><span class="stat-reg-sub">Pokémon</span></div></div>' +
+        '<div class="stat-ring" id="statRingWrap">' + ringHtml(reg / 1025, 96, 'Registered ' + reg + ' of 1025') + '</div>' +
+      '</div>' +
+      '<div class="stat-bar-row"><span class="stat-bar-label" id="statCompleted">Completed&nbsp;&nbsp;' + comp + ' of 1,025</span>' +
+      '<div class="stat-bar"><div class="stat-bar-fill" id="statCompletedFill" style="width:' + (comp / 1025 * 100) + '%"></div></div></div>' +
+      '<div class="stat-bar-row"><span class="stat-bar-label" id="statMastered">Mastered&nbsp;&nbsp;' + mast + ' of 1,025</span>' +
+      '<div class="stat-bar"><div class="stat-bar-fill" id="statMasteredFill" style="width:' + (mast / 1025 * 100) + '%"></div></div></div>' +
+    '</div>' +
+    '<div class="stat-card">' +
+      '<div class="stat-card-top">' +
+        '<div class="stat-reg"><div class="stat-reg-num" id="statValueNum">$' + Math.round(v.usd).toLocaleString() + '</div>' +
+        '<div class="stat-reg-of"><span class="stat-reg-label">Collection value</span><br><span class="stat-reg-sub">TCGplayer market</span></div></div>' +
+        '<div class="stat-ring stat-ring-value">$</div>' +
+      '</div>' +
+      '<div class="stat-bar-row"><span class="stat-bar-label" id="statValueSub">' + v.pricedUsd + ' owned finishes priced · <span id="statNeedsNum">' + need + '</span> cards to find</span></div>' +
+      '<div class="stat-bar-row"><button class="view-all-btn" id="viewNeedsBtn">View needs ›</button></div>' +
+    '</div>' +
+  '</div>' +
+  '<div class="carousel-row"><div class="carousel-dots" id="statDots"><span class="cdot active"></span><span class="cdot"></span></div>' +
+  '<button class="view-all-btn" id="viewAllBtn">View All ›</button></div>';
+  if (!list.length) {
+    html += '<p class="empty-note">No Pokémon match that search.</p>';
+  } else {
+    GENERATIONS.forEach(function (g) {
+      var inGen = list.filter(function (s) { return s.id >= g.from && s.id <= g.to; });
+      if (!inGen.length) return;
+      html += '<h2 class="gen-title">' + g.name + '</h2><div class="grid">';
+      inGen.forEach(function (s) {
+        var owned = base[s.id] ? base[s.id].owned : false;
+        var tint = s.types && s.types[0] ? s.types[0] : 'normal';
+        html += '<div class="species-card tint-' + tint + (owned ? ' owned' : '') + '" data-dex="' + s.id + '" role="button" tabindex="0">' +
+          '<span class="species-dex-num">#' + String(s.id).padStart(4, '0') + '</span>' +
+          (owned ? '<span class="species-owned-check">✓</span>' : '') +
+          '<img src="' + SPRITE(s.id) + '" alt="' + esc(s.display) + '" loading="lazy">' +
+          '<div class="species-name">' + esc(s.display) + '</div></div>';
+      });
+      html += '</div>';
+    });
+  }
   view.innerHTML = html;
   $('#resultCount').textContent = list.length + ' shown';
+  var car = $('#statCarousel');
+  if (car && car.addEventListener) {
+    car.addEventListener('scroll', function () {
+      var dots = document.querySelectorAll('#statDots .cdot');
+      var idx = car.scrollLeft > (car.scrollWidth - car.clientWidth) / 2 ? 1 : 0;
+      dots.forEach(function (d, i) { d.classList.toggle('active', i === idx); });
+    });
+  }
+  var va = $('#viewAllBtn');
+  if (va) va.addEventListener('click', function () {
+    query = '';
+    var si = $('#search');
+    if (si) si.value = '';
+    setFilter('all');
+    render();
+    var g0 = document.querySelector('.gen-title');
+    if (g0 && g0.scrollIntoView) g0.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  var vn = $('#viewNeedsBtn');
+  if (vn) vn.addEventListener('click', function () {
+    setFilter('all');
+    currentView = { kind: 'needs' };
+    render();
+    window.scrollTo(0, 0);
+  });
   view.querySelectorAll('.species-card').forEach(function (el) {
     var open = function () { openDetail(Number(el.getAttribute('data-dex'))); };
     el.addEventListener('click', open);
@@ -848,9 +1104,21 @@ function cardGridHtml(cards, dex) {
           esc(f.label) + ' ' + (f.usd != null ? fmtUSD(f.usd) : '—') + (fo ? ' ✓' : '') + '</button>';
       }).join('') + '</div>';
     }
+    // Dex-style finish badge overlapping the bottom of the image (the
+    // primary finish — an owned one if there is one), and a white
+    // checkmark over owned cards.
+    var badgeFin = null;
+    if (pr.list.length) {
+      badgeFin = pr.list.filter(function (f) { return ownedFins[f.key]; })[0] || pr.list[0];
+    }
+    var badgeHtml = badgeFin
+      ? '<span class="finish-badge">' + esc(finishBadgeCode(badgeFin.key)) + ' ' + esc(badgeFin.label) + '</span>'
+      : '';
+    var checkHtml = owned ? '<span class="owned-check">✓</span>' : '';
     h += '<div class="tcg-card' + (owned ? ' owned' : '') + '" data-cardid="' + esc(d.id) + '">' +
       '<div class="img-wrap"><div class="img-ph">◉</div>' +
       (img ? '<img src="' + esc(img) + '" alt="' + esc(d.name) + '" loading="lazy" onerror="this.remove()">' : '') +
+      badgeHtml + checkHtml +
       '</div>' +
       '<div class="cname">' + esc(d.name) + '</div>' +
       '<div class="cmeta">' + esc((d.set && d.set.name) || '') + (d.rarity ? ' · ' + esc(d.rarity) : '') + '</div>' +
@@ -867,11 +1135,11 @@ function bindCardGrid(container, dex, cards) {
   (cards || []).forEach(function (d) { byId[d.id] = d; });
   container.querySelectorAll('.tcg-card').forEach(function (el) {
     var id = el.getAttribute('data-cardid');
-    // The whole card opens the finish picker, except the buttons on it.
+    // The whole card opens the card detail (Dex-style), except the buttons on it.
     el.addEventListener('click', function (ev) {
       if (ev.target.closest('button')) return;
       var d = byId[id];
-      if (d) openFinishPicker(d, entryForCard(id), dex);
+      if (d) openCardDetail(d, entryForCard(id), dex);
     });
   });
   container.querySelectorAll('.cfin').forEach(function (btn) {
@@ -971,7 +1239,50 @@ function toggleDetailCard(btn, dex) {
   }).catch(function () { toast('Could not add that card right now'); });
 }
 
-/* ---------- detail modal (species) ---------- */
+/* ---------- favorites (Dex heart) ---------- */
+var LS_FAVS = 'pokedex-tracker-favs';
+function getFavs() {
+  try { return JSON.parse(localStorage.getItem(LS_FAVS) || '{}'); } catch (e) { return {}; }
+}
+function saveFavs(f) {
+  try { localStorage.setItem(LS_FAVS, JSON.stringify(f)); } catch (e) {}
+}
+
+/* ---------- detail modal (species, Dex-style) ----------
+   Header: back arrow, name, heart (favorite, stored), menu (opens the
+   drawer). Then the tab row (language flag + Card / Cameo / Grid /
+   Split), a stats card (Complete Set X of Y + % ring, Master Set and
+   Additional bars), and the card grid. The tabs are real:
+   - Card: the full card tiles.
+   - Cameo: cards where this Pokemon appears but is not the named
+     subject (the card name does not start with the species name).
+   - Grid: the same cards in a compact, denser grid.
+   - Split: the cards split into "In your collection" / "Still to find".
+   Tracked variants from the import stay below the card grid. */
+function detailStatsHtml(s, cards, dex) {
+  var total = cards.length;
+  var owned = cards.filter(function (d) { var e = entryForCard(d.id); return e && e.owned; }).length;
+  var tracked = state.entries.filter(function (e) {
+    return e.tab !== 'Alphabet' && e.pokemon && e.pokemon.toLowerCase() === s.display.toLowerCase();
+  });
+  var trackedOwned = tracked.filter(function (e) { return e.owned; }).length;
+  var trackedIds = {};
+  tracked.forEach(function (e) { if (e.card_id) trackedIds[e.card_id] = true; });
+  var extra = cards.filter(function (d) { return !trackedIds[d.id]; });
+  var extraOwned = extra.filter(function (d) { var e = entryForCard(d.id); return e && e.owned; }).length;
+  var pct = total ? owned / total : 0;
+  return '<div class="stat-card detail-stats">' +
+    '<div class="stat-card-top">' +
+      '<div class="stat-reg"><div class="stat-reg-num">' + owned + '</div>' +
+      '<div class="stat-reg-of"><span class="stat-reg-label">Complete set</span> of ' + total + '<br><span class="stat-reg-sub">Cards</span></div></div>' +
+      '<div class="stat-ring">' + ringHtml(pct, 96, owned + ' of ' + total + ' cards') + '</div>' +
+    '</div>' +
+    '<div class="stat-bar-row"><span class="stat-bar-label">Master Set&nbsp;&nbsp;' + trackedOwned + ' of ' + tracked.length + '</span>' +
+    '<div class="stat-bar"><div class="stat-bar-fill" style="width:' + (tracked.length ? trackedOwned / tracked.length * 100 : 0) + '%"></div></div></div>' +
+    '<div class="stat-bar-row"><span class="stat-bar-label">Additional&nbsp;&nbsp;' + extraOwned + ' of ' + extra.length + '</span>' +
+    '<div class="stat-bar"><div class="stat-bar-fill" style="width:' + (extra.length ? extraOwned / extra.length * 100 : 0) + '%"></div></div></div>' +
+  '</div>';
+}
 function openDetail(dex) {
   var s = null;
   SPECIES.forEach(function (x) { if (x.id === dex) s = x; });
@@ -980,13 +1291,24 @@ function openDetail(dex) {
   modal.classList.remove('hidden');
   document.body.style.overflow = 'hidden';
   var base = alphabetBase()[dex];
-  var html = '<div class="detail-head"><img src="' + SPRITE(dex) + '" alt="">' +
-    '<div><h2>' + esc(s.display) + '</h2>' +
-    '<div class="dexline">#' + String(dex).padStart(4, '0') + ' · ' +
-    s.types.map(function (t) { return '<span class="type-badge type-' + t + '">' + t + '</span>'; }).join(' ') + '</div>' +
-    '<div class="dexline" style="margin-top:6px">' + (base ? (base.owned ? '✓ Registered in your Pokédex' : '○ Not registered yet') : '') + '</div>' +
-    '</div></div>';
-  // tracked variants from the import
+  var favs = getFavs();
+  var isFav = !!favs[dex];
+  var html = '<div class="detail-top">' +
+    '<button class="icon-btn detail-back" id="detailBack" aria-label="Back">←</button>' +
+    '<h2 class="detail-name">' + esc(s.display) + '</h2>' +
+    '<button class="icon-btn detail-heart' + (isFav ? ' fav' : '') + '" id="detailFav" aria-label="Favorite">' + (isFav ? '♥' : '♡') + '</button>' +
+    '<button class="icon-btn detail-menu" id="detailMenu" aria-label="Menu">⋮</button>' +
+    '</div>' +
+    '<div class="detail-tabs"><span class="lang-badge" title="English (US)">🇺🇸</span>' +
+    '<button class="dtab active" data-dtab="card">Card</button>' +
+    '<button class="dtab" data-dtab="cameo">Cameo</button>' +
+    '<button class="dtab" data-dtab="grid">Grid</button>' +
+    '<button class="dtab" data-dtab="split">Split</button></div>' +
+    '<div class="detail-dexline">#' + String(dex).padStart(4, '0') + ' · ' +
+    s.types.map(function (t) { return '<span class="type-badge type-' + t + '">' + t + '</span>'; }).join(' ') +
+    (base ? ' · ' + (base.owned ? '✓ Registered in your Pokédex' : '○ Not registered yet') : '') + '</div>' +
+    '<div id="detailStats"><p class="loading">Loading cards…</p></div>' +
+    '<div id="tcgList"><p class="loading">Loading cards from TCGdex…</p></div>';
   var variants = state.entries.filter(function (e) {
     return e.tab !== 'Alphabet' && e.pokemon && e.pokemon.toLowerCase() === s.display.toLowerCase();
   });
@@ -994,14 +1316,70 @@ function openDetail(dex) {
     html += '<div class="detail-sec">Tracked variants</div><div class="row-list">' +
       variants.map(trackerRowHtml).join('') + '</div>';
   }
-  html += '<div class="detail-sec">TCG cards</div><div id="tcgList"><p class="loading">Loading cards from TCGdex…</p></div>';
   body.innerHTML = html;
   bindToggles(body);
   bindRowClicks(body);
+  var back = $('#detailBack');
+  if (back) back.addEventListener('click', closeDetail);
+  var fav = $('#detailFav');
+  if (fav) fav.addEventListener('click', function () {
+    var f2 = getFavs();
+    if (f2[dex]) delete f2[dex]; else f2[dex] = true;
+    saveFavs(f2);
+    fav.textContent = f2[dex] ? '♥' : '♡';
+    fav.classList.toggle('fav', !!f2[dex]);
+  });
+  var menu = $('#detailMenu');
+  if (menu) menu.addEventListener('click', function () { openDrawer(); });
+  var activeTab = 'card';
+  var fetched = null;
+  function renderDetailGrid() {
+    var list = $('#tcgList');
+    if (!list || !fetched) return;
+    var note = '';
+    if (activeTab === 'cameo') {
+      var cameo = fetched.filter(function (d) {
+        return d.name.toLowerCase().indexOf(s.display.toLowerCase()) !== 0;
+      });
+      if (!cameo.length) {
+        list.innerHTML = '<p class="empty-note">No cameo cards found for ' + esc(s.display) + ' — every card here names it as the subject.</p>';
+        return;
+      }
+      list.innerHTML = cardGridHtml(cameo, dex) +
+        '<p class="view-sub" style="margin-top:10px">' + cameo.length + ' cameo cards · tap a card for its finishes and prices · prices: TCGplayer market USD, Cardmarket avg EUR.</p>';
+      bindCardGrid(list, dex, cameo);
+      return;
+    }
+    if (activeTab === 'split') {
+      var ownedCards = fetched.filter(function (d) { var e = entryForCard(d.id); return e && e.owned; });
+      var needCards = fetched.filter(function (d) { var e = entryForCard(d.id); return !(e && e.owned); });
+      var h = '';
+      if (ownedCards.length) h += '<div class="detail-sec">In your collection (' + ownedCards.length + ')</div>' + cardGridHtml(ownedCards, dex);
+      if (needCards.length) h += '<div class="detail-sec">Still to find (' + needCards.length + ')</div>' + cardGridHtml(needCards, dex);
+      if (!h) h = '<p class="empty-note">No cards.</p>';
+      list.innerHTML = h + '<p class="view-sub" style="margin-top:10px">Prices: TCGplayer market USD, Cardmarket avg EUR.</p>';
+      bindCardGrid(list, dex, fetched);
+      return;
+    }
+    var gridHtml = cardGridHtml(fetched, dex);
+    if (activeTab === 'grid') gridHtml = gridHtml.replace('<div class="card-grid">', '<div class="card-grid compact">');
+    list.innerHTML = gridHtml +
+      '<p class="view-sub" style="margin-top:10px">' + fetched.length + ' cards · tap a card for its finishes and prices · prices: TCGplayer market USD, Cardmarket avg EUR.</p>';
+    bindCardGrid(list, dex, fetched);
+  }
+  body.querySelectorAll('.dtab').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      activeTab = btn.getAttribute('data-dtab');
+      body.querySelectorAll('.dtab').forEach(function (b) { b.classList.toggle('active', b === btn); });
+      renderDetailGrid();
+    });
+  });
   fetchSpeciesCards(s).then(function (cards) {
     var list = $('#tcgList');
     if (!list) return;
     if (!cards.length) {
+      var st = $('#detailStats');
+      if (st) st.innerHTML = '';
       list.innerHTML = '<p class="empty-note">No TCG cards found for this Pokémon.</p>';
       return;
     }
@@ -1009,9 +1387,10 @@ function openDetail(dex) {
       var sa = (a.set && a.set.name) || '', sb = (b.set && b.set.name) || '';
       return sa < sb ? -1 : sa > sb ? 1 : String(a.localId).localeCompare(String(b.localId));
     });
-    list.innerHTML = cardGridHtml(cards, dex) +
-      '<p class="view-sub" style="margin-top:10px">' + cards.length + ' cards · tap a card image for its finishes · prices: TCGplayer market USD, Cardmarket avg EUR.</p>';
-    bindCardGrid(list, dex, cards);
+    fetched = cards;
+    var statsEl = $('#detailStats');
+    if (statsEl) statsEl.innerHTML = detailStatsHtml(s, cards, dex);
+    renderDetailGrid();
   }).catch(function (err) {
     var list = $('#tcgList');
     if (list) list.innerHTML = '<p class="error-note">Could not load cards from TCGdex (' + esc(err.message) + '). Check your connection and try again.</p>';
@@ -1071,6 +1450,157 @@ function openFinishPicker(d, entry, dex) {
 function closeFinishPicker() {
   $('#finishModal').classList.add('hidden');
   document.body.style.overflow = '';
+}
+
+/* ---------- card detail (Dex-style) ----------
+   One card, large: image, name + set, a Variant dropdown (the finishes),
+   an Owned stepper (- / +) for the selected finish, and a PRICES section
+   with one price card per source (TCGplayer, Cardmarket) showing the
+   full range for the selected finish — TCGplayer market/low/mid/high,
+   Cardmarket avg/trend/low — plus the full finish list below.
+   No third free no-key pricing source exists (CardTrader 401s without a
+   token; PokemonTCG.io needs a key), so the two sources plus their
+   ranges are the price options. Ownership is per finish (0 or 1), so
+   the stepper shows 0/1 and -/+ toggles it. */
+function openCardDetail(d, entry, dex) {
+  var modal = $('#cardModal'), body = $('#cardBody');
+  if (!modal || !body) return;
+  modal.classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+  var pr = priceFromDetail(d);
+  var key = null;
+  if (entry && entry.finishes_owned) {
+    var ownedKeys = Object.keys(entry.finishes_owned).filter(function (k) { return entry.finishes_owned[k]; });
+    if (ownedKeys.length) key = ownedKeys[0];
+  }
+  if (!key && pr.list.length) key = pr.list[0].key;
+  renderCardDetail(d, entry, dex, key);
+}
+function closeCardDetail() {
+  var m = $('#cardModal');
+  if (m) m.classList.add('hidden');
+  document.body.style.overflow = '';
+}
+function cardMarketForFinish(d, finishKey) {
+  var cm = (d && d.pricing && d.pricing.cardmarket) || {};
+  var holo = finishKey === 'holofoil' || finishKey === 'reverse-holofoil' ||
+    finishKey === '1st-edition-holofoil' || finishKey === 'unlimited-holofoil' ||
+    finishKey === 'pokeball-pattern' || finishKey === 'masterball-pattern' ||
+    finishKey === 'cardmarket-holo';
+  if (holo) return { avg: cm['avg-holo'] != null ? cm['avg-holo'] : null, trend: cm['trend-holo'] != null ? cm['trend-holo'] : null, low: cm['low-holo'] != null ? cm['low-holo'] : null };
+  return { avg: cm.avg != null ? cm.avg : null, trend: cm.trend != null ? cm.trend : null, low: cm.low != null ? cm.low : null };
+}
+function renderCardDetail(d, entry, dex, finishKey) {
+  var body = $('#cardBody');
+  if (!body) return;
+  var pr = priceFromDetail(d);
+  var img = cardImageUrl(d);
+  var f = null;
+  pr.list.forEach(function (x) { if (x.key === finishKey) f = x; });
+  if (!f && pr.list.length) { f = pr.list[0]; finishKey = f.key; }
+  var owned = !!(entry && entry.finishes_owned && entry.finishes_owned[finishKey]);
+  var qty = owned ? 1 : 0;
+  var cm = cardMarketForFinish(d, finishKey);
+  var html = '<div class="card-detail">' +
+    '<div class="cd-head"><button class="cd-back icon-btn" id="cardBack" aria-label="Back">←</button>' +
+    '<button class="cd-share icon-btn" id="cardShare" aria-label="Share">↗</button></div>' +
+    (img ? '<img class="cd-img" src="' + esc(img) + '" alt="' + esc(d.name) + '" onerror="this.remove()">' : '<div class="img-ph big">◉</div>') +
+    '<h2 class="cd-name">' + esc(d.name) + '</h2>' +
+    '<div class="cd-set">' + esc((d.set && d.set.name) || '') + (d.rarity ? ' · ' + esc(d.rarity) : '') + '</div>';
+  // Variant dropdown
+  if (pr.list.length) {
+    html += '<label class="cd-variant"><span class="cd-variant-icon">' + esc(finishBadgeCode(finishKey)) + '</span>' +
+      '<span class="cd-variant-text"><span class="cd-variant-label">Variant</span>' +
+      '<select id="cardVariant" aria-label="Variant">' +
+      pr.list.map(function (x) {
+        return '<option value="' + esc(x.key) + '"' + (x.key === finishKey ? ' selected' : '') + '>' + esc(x.label) + '</option>';
+      }).join('') + '</select></span>' +
+      '<span class="cd-variant-chev">⌄</span></label>';
+  }
+  // Owned stepper (0/1 — ownership is per finish, boolean)
+  html += '<div class="cd-stepper"><button class="cd-step-btn" id="cardMinus" aria-label="Remove">−</button>' +
+    '<div class="cd-step-mid"><span class="cd-step-qty">' + qty + '</span><span class="cd-step-label">' + (owned ? 'Owned' : 'Not owned') + '</span></div>' +
+    '<button class="cd-step-btn" id="cardPlus" aria-label="Add">+</button></div>';
+  // PRICES section
+  html += '<div class="detail-sec">Prices</div><div class="price-cards">';
+  var tcp = f || { usd: null, low: null, mid: null, high: null };
+  html += '<div class="price-card"><div class="price-src">TCGplayer</div>' +
+    '<div class="price-big">' + (tcp.usd != null ? fmtUSD(tcp.usd) : '—') + '</div>' +
+    '<div class="price-range">' +
+    (tcp.low != null ? 'Low ' + fmtUSD(tcp.low) + ' · ' : '') +
+    (tcp.mid != null ? 'Mid ' + fmtUSD(tcp.mid) + ' · ' : '') +
+    (tcp.high != null ? 'High ' + fmtUSD(tcp.high) : '') +
+    (tcp.low == null && tcp.mid == null && tcp.high == null ? 'No range data' : '') +
+    '</div><div class="price-note">USD · market price</div></div>';
+  html += '<div class="price-card"><div class="price-src">Cardmarket</div>' +
+    '<div class="price-big">' + (cm.avg != null ? '€' + cm.avg.toFixed(2) : '—') + '</div>' +
+    '<div class="price-range">' +
+    (cm.trend != null ? 'Trend €' + cm.trend.toFixed(2) + ' · ' : '') +
+    (cm.low != null ? 'Low €' + cm.low.toFixed(2) : '') +
+    (cm.trend == null && cm.low == null ? 'No range data' : '') +
+    '</div><div class="price-note">EUR · average price</div></div>';
+  html += '</div>';
+  if (!pr.list.length) {
+    html += '<p class="empty-note">No price data for this card in TCGdex.</p>';
+  } else {
+    html += '<div class="detail-sec">All finishes</div><div class="finish-list">';
+    pr.list.forEach(function (x) {
+      var ow = !!(entry && entry.finishes_owned && entry.finishes_owned[x.key]);
+      html += '<div class="finish-row' + (ow ? ' owned' : '') + '">' +
+        '<div class="finish-info"><div class="finish-name">' + esc(x.label) + '</div>' +
+        '<div class="finish-price">' + (x.usd != null ? fmtUSD(x.usd) : '—') +
+        (x.eur != null ? '<span class="eur"> · €' + x.eur.toFixed(2) + '</span>' : '') + '</div></div>' +
+        '<button class="toggle-btn ' + (ow ? 'owned' : 'need') + '" data-finish="' + esc(x.key) + '" data-card="' + esc(d.id) + '">' +
+        (ow ? '✓ Owned' : 'Add') + '</button></div>';
+    });
+    html += '</div>';
+  }
+  html += '<p class="view-sub">Prices: TCGplayer market (USD) and Cardmarket average (EUR), via TCGdex. Collecting a finish adds the card to your collection; each finish is tracked separately.</p>';
+  html += '</div>';
+  body.innerHTML = html;
+  var back = $('#cardBack');
+  if (back) back.addEventListener('click', closeCardDetail);
+  var share = $('#cardShare');
+  if (share) share.addEventListener('click', function () {
+    var txt = d.name + ' — ' + ((d.set && d.set.name) || '') + ' · ' + (f ? f.label : '') + ' · ' +
+      (tcp.usd != null ? fmtUSD(tcp.usd) : 'no price');
+    copyText(txt);
+  });
+  var sel = $('#cardVariant');
+  if (sel) sel.addEventListener('change', function () {
+    renderCardDetail(d, entryForCard(d.id), dex, sel.value);
+  });
+  function step(toOwned) {
+    var e2 = entryForCard(d.id);
+    var cur = !!(e2 && e2.finishes_owned && e2.finishes_owned[finishKey]);
+    if (cur === toOwned) return;
+    toggleFinishByCard(d.id, finishKey, d, dex);
+    renderCardDetail(d, entryForCard(d.id), dex, finishKey);
+  }
+  var minus = $('#cardMinus');
+  if (minus) minus.addEventListener('click', function () { step(false); });
+  var plus = $('#cardPlus');
+  if (plus) plus.addEventListener('click', function () { step(true); });
+  body.querySelectorAll('[data-finish]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var key = btn.getAttribute('data-finish');
+      toggleFinishByCard(d.id, key, d, dex);
+      renderCardDetail(d, entryForCard(d.id), dex, finishKey);
+    });
+  });
+}
+function copyText(txt) {
+  function done() { toast('Copied to clipboard'); }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(done, function () { toast('Could not copy'); });
+  } else {
+    var ta = document.createElement('textarea');
+    ta.value = txt;
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); done(); } catch (e) { toast('Could not copy'); }
+    ta.remove();
+  }
 }
 
 /* ---------- card scanner ---------- */
@@ -1352,6 +1882,7 @@ function init() {
     applyTheme();
   });
   $('#menuBtn').addEventListener('click', openDrawer);
+  $('#filtersBtn').addEventListener('click', openDrawer);
   $('#scanBtn').addEventListener('click', openScanner);
   $('#drawerClose').addEventListener('click', closeDrawer);
   $('#backdrop').addEventListener('click', closeDrawer);
@@ -1361,7 +1892,12 @@ function init() {
   $('#finishModal').addEventListener('click', function (ev) { if (ev.target === this) closeFinishPicker(); });
   $('#scanClose').addEventListener('click', closeScanner);
   $('#scanModal').addEventListener('click', function (ev) { if (ev.target === this) closeScanner(); });
-  document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { closeDetail(); closeFinishPicker(); closeScanner(); closeDrawer(); } });
+  $('#cardClose').addEventListener('click', closeCardDetail);
+  $('#cardModal').addEventListener('click', function (ev) { if (ev.target === this) closeCardDetail(); });
+  document.querySelectorAll('#bottomNav .bnav-btn').forEach(function (b) {
+    b.addEventListener('click', function () { goNav(b.getAttribute('data-nav')); });
+  });
+  document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { closeDetail(); closeFinishPicker(); closeScanner(); closeDrawer(); closeCardDetail(); } });
   $('#search').addEventListener('input', function (ev) {
     query = ev.target.value;
     if (currentView.kind !== 'home') currentView = { kind: 'home' };
