@@ -1,0 +1,1 @@
+{"background_color":"#f4f4f6","description":"Track your Pokédex — all 1025 species plus every variant card, with live TCG prices.","display":"standalone","icons":[{"sizes":"any","src":"icon.svg","type":"image/svg+xml"}],"name":"Pokédex Tracker","orientation":"portrait","scope":"./","short_name":"Pokédex","start_url":"./index.html","theme_color":"#d32f2f"}

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Pokédex Tracker</title>
+<meta name="description" content="Track your Pokédex — all 1025 species plus every variant card, with live TCG prices.">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#d32f2f">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='46' fill='%23fff' stroke='%23222' stroke-width='6'/><path d='M4 50h92' stroke='%23222' stroke-width='6'/><circle cx='50' cy='50' r='14' fill='%23fff' stroke='%23222' stroke-width='6'/><circle cx='50' cy='50' r='6' fill='%23d32f2f'/></svg>">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header id="topbar">
+  <button id="menuBtn" class="icon-btn" aria-label="Open menu">☰</button>
+  <div class="brand">
+    <span class="brand-mark">◉</span>
+    <span class="brand-name">Pokédex Tracker</span>
+  </div>
+  <button id="themeBtn" class="icon-btn" aria-label="Toggle theme">🌙</button>
+</header>
+
+<div id="progress" class="progress">
+  <div class="stat"><span class="stat-num" id="statSpecies">–</span><span class="stat-label">species</span></div>
+  <div class="stat"><span class="stat-num" id="statOwned">–</span><span class="stat-label">owned</span></div>
+  <div class="stat"><span class="stat-num" id="statNeed">–</span><span class="stat-label">need</span></div>
+  <div class="stat"><span class="stat-num" id="statValue">–</span><span class="stat-label">value</span></div>
+</div>
+
+<div id="searchWrap">
+  <input id="search" type="search" placeholder="Search Pokémon, type, or card…" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <div id="filterRow">
+    <button class="chip active" data-filter="all">All</button>
+    <button class="chip" data-filter="owned">Owned</button>
+    <button class="chip" data-filter="need">Need</button>
+    <span id="resultCount"></span>
+  </div>
+  <div id="cardSearchRow" class="hidden">
+    <button id="cardSearchBtn" class="link-btn"></button>
+  </div>
+</div>
+
+<main id="view"></main>
+
+<!-- Left slide-out drawer -->
+<div id="backdrop" class="hidden"></div>
+<aside id="drawer" aria-label="Menu">
+  <div class="drawer-head">
+    <span class="brand-mark">◉</span><span class="brand-name">Pokédex Tracker</span>
+    <button id="drawerClose" class="icon-btn" aria-label="Close menu">✕</button>
+  </div>
+  <nav id="drawerNav"></nav>
+  <div class="drawer-foot">
+    <button id="exportBtn" class="drawer-btn">⬇ Export backup</button>
+    <button id="importBtn" class="drawer-btn">⬆ Import backup</button>
+    <input type="file" id="importFile" accept=".json,application/json" class="hidden">
+    <button id="resetBtn" class="drawer-btn danger">↺ Reset to sheet data</button>
+    <p class="drawer-note">Data: PokeAPI + TCGdex (free, no key).<br>Prices: TCGplayer USD / Cardmarket EUR.</p>
+  </div>
+</aside>
+
+<!-- Pokemon detail modal -->
+<div id="detailModal" class="hidden">
+  <div id="detailSheet">
+    <button id="detailClose" class="icon-btn" aria-label="Close">✕</button>
+    <div id="detailBody"></div>
+  </div>
+</div>
+
+<div id="toast" class="hidden"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
