@@ -30,7 +30,7 @@ var LS_CACHE = 'pokedex-tracker-cards-v1';
 var LS_THEME = 'pokedex-tracker-theme';
 var CARD_CACHE_TTL = 24 * 3600 * 1000;
 var CARD_CACHE_MAX = 600;
-var APP_VERSION = 11;
+var APP_VERSION = 12;
 
 var SPECIES = [];
 var NEEDS_REVIEW = [];
@@ -542,6 +542,11 @@ function toggleEntry(id) {
    and the tile, the modal and the stepper always agree. Null when no
    species grid is open. */
 var detailRefresh = null;
+/* v12: the dex of the species detail currently showing in #detailModal
+   (null when the modal shows a variant or is closed). openVariantDetail
+   captures it as its "back to" target, so Android back from a variant
+   returns to the species grid instead of exiting the app. */
+var detailOpenDex = null;
 function toggleFinish(id, key) {
   var e = entryById(id);
   if (!e) return;
@@ -783,7 +788,7 @@ function renderDrawer() {
   nav.querySelectorAll('.nav-item').forEach(function (btn) {
     btn.addEventListener('click', function () {
       var v = btn.getAttribute('data-view');
-      closeDrawer();
+      navCloseKind('drawer');
       if (v === 'scan') { openScanner(); return; }
       setFilter('all');
       if (v === 'home') currentView = { kind: 'home' };
@@ -1241,6 +1246,68 @@ function variantNameMatches(cardName, e) {
   }
   return true;
 }
+/* v12: variant -> card map for color/cloak/trim variants. The generic
+   name matcher (variantNameMatches) only finds cards whose NAME holds
+   the variant word, which fails twice over:
+   - Burmy cloaks: the sheet says green/pink/white, the cards say Plant
+     / Sandy / Trash Cloak — the color is in the cloak name, not the
+     variant word. (The sheet itself had the answer: its pink row linked
+     dp3-080 Trash Cloak and its white row dp3-079 Sandy Cloak.)
+   - Furfrou trims: the sheet says pink/blue/red/purple, every card is
+     just named "Furfrou" — the trim is only in the art. TCG Pocket is
+     the only place the trims are printed: Mega Rising has natural
+     (B1-206), Heart/pink (B1-207) and Pharaoh/blue (B1-208); Crimson
+     Blaze has Dandy/red (B1a-065); Fantastical Parade has
+     Debutante/purple (B2-141). Verified against the card art 2026-12-08.
+   Key is "pokemon|variant", lowercase. `names` matches against the card
+   name (Burmy cloaks); `ids` matches exact card ids (Furfrou trims).
+   A mapped variant NEVER falls back to the whole Pokemon's list: if the
+   map yields nothing, the detail says so instead of recommending
+   unrelated cards. */
+var VARIANT_CARD_MAP = {
+  'burmy|green': { names: ['plant cloak'], label: 'Plant Cloak' },
+  'burmy|white': { names: ['sandy cloak'], label: 'Sandy Cloak' },
+  'burmy|pink': { names: ['trash cloak'], label: 'Trash Cloak' },
+  'furfrou|pink': { ids: ['B1-207'], label: 'Heart Trim' },
+  'furfrou|blue': { ids: ['B1-208'], label: 'Pharaoh Trim' },
+  'furfrou|red': { ids: ['B1a-065'], label: 'Dandy Trim' },
+  'furfrou|purple': { ids: ['B2-141'], label: 'Debutante Trim' }
+};
+function variantCardMap(e) {
+  if (!e || !e.pokemon || !e.variant) return null;
+  return VARIANT_CARD_MAP[(e.pokemon + '|' + e.variant).toLowerCase()] || null;
+}
+/* v12: digital-only cards are the Pokemon TCG Pocket series (tcgp) —
+   they exist only in the phone game, never as a physical card. The
+   variant view's "Hide digital" toggle drops them from the list. The
+   tcgp set ids are fetched once from TCGdex and cached for a week; a
+   hardcoded fallback covers the sets known at build time so the toggle
+   still works offline or when TCGdex is down. */
+var TCGP_SETS_FALLBACK = ['A1', 'P-A', 'A1a', 'A2', 'A2a', 'A2b', 'A3', 'A3a', 'A3b', 'A4', 'A4a', 'B1', 'B1a', 'B2', 'B2a'];
+var tcgpSetIds = null;
+var LS_TCGP = 'pokedex-tcgp-sets';
+function isDigitalCard(d) {
+  var sid = d && d.set && d.set.id;
+  if (!sid) return false;
+  if (tcgpSetIds) return !!tcgpSetIds[sid];
+  return TCGP_SETS_FALLBACK.indexOf(sid) !== -1;
+}
+function loadTcgpSets() {
+  var cached = null;
+  try { cached = JSON.parse(localStorage.getItem(LS_TCGP) || 'null'); } catch (e) {}
+  if (cached && cached.ts && Date.now() - cached.ts < 7 * 24 * 3600 * 1000 && cached.ids && cached.ids.length) {
+    tcgpSetIds = {};
+    cached.ids.forEach(function (id) { tcgpSetIds[id] = true; });
+    return;
+  }
+  fetchJsonRetry(TCG + '/series/tcgp').then(function (series) {
+    var ids = ((series && series.sets) || []).map(function (s) { return s.id; });
+    if (!ids.length) return;
+    tcgpSetIds = {};
+    ids.forEach(function (id) { tcgpSetIds[id] = true; });
+    try { localStorage.setItem(LS_TCGP, JSON.stringify({ ts: Date.now(), ids: ids })); } catch (e) {}
+  }).catch(function () { /* fallback list stands */ });
+}
 /* All cards that could be collected for a variant. Searches the base
    Pokemon name (substring match, so every form's cards come back),
    pre-filters the stubs by the variant's name marker so only the
@@ -1275,6 +1342,20 @@ function fetchVariantCards(e) {
     return chain.then(function () { return out; });
   }
   return fetchCardsByName(base).then(function (list) {
+    var map = variantCardMap(e);
+    if (map) {
+      // v12: a mapped variant (Burmy cloak, Furfrou trim) shows ONLY its
+      // own cards. No fallback to the whole Pokemon's list — "Burmy
+      // green" recommending Sandy and Trash Cloak cards was the bug.
+      var mapped = list.filter(function (c) {
+        if (map.ids) return map.ids.indexOf(c.id) !== -1;
+        var n = (c.name || '').toLowerCase();
+        return map.names.some(function (kw) { return n.indexOf(kw) !== -1; });
+      });
+      return detailsFor(mapped).then(function (cards) {
+        return { cards: sortCards(cards), fellBack: false, mapped: map };
+      });
+    }
     var narrow = list.filter(function (c) { return variantNameMatches(c.name, e); });
     return detailsFor(narrow).then(function (cards) {
       if (cards.length) return { cards: sortCards(cards), fellBack: false };
@@ -1289,7 +1370,12 @@ function fetchVariantCards(e) {
 function openVariantDetail(entryId) {
   var e = entryById(entryId);
   if (!e) return;
-  detailRefresh = null; // v5: variant detail replaces the species grid
+  // v12: remember the species detail underneath (if any) as the back
+  // target, and push a history layer so Android back goes back one
+  // view instead of exiting the app.
+  var fromDex = detailOpenDex;
+  detailOpenDex = null;
+  navPush({ kind: 'variant', entryId: e.id, fromDex: fromDex });
   var modal = $('#detailModal'), body = $('#detailBody');
   modal.classList.remove('hidden');
   document.body.style.overflow = 'hidden';
@@ -1299,6 +1385,7 @@ function openVariantDetail(entryId) {
   if (e.variant) sub.push(e.variant);
   if (e.dex) sub.push('#' + String(e.dex).padStart(4, '0'));
   var html = '<div class="detail-head">' +
+    '<button class="icon-btn detail-back" id="variantBack" aria-label="Back">←</button>' +
     (img && img.src
       ? '<img src="' + esc(img.src) + '" alt="" onerror="this.remove()">'
       : '<div class="img-ph big">◉</div>') +
@@ -1315,18 +1402,64 @@ function openVariantDetail(entryId) {
   body.innerHTML = html;
   bindToggles(body);
   bindRowClicks(body);
+  var vb = $('#variantBack');
+  if (vb) vb.addEventListener('click', function () { navBack(closeDetail); });
+  // v12: sort + hide-digital toolbar, and the grid re-render (shared by
+  // the sort change, the digital toggle, and detailRefresh so masks
+  // arriving late and finish toggles refresh this view too).
+  var fetchedVariant = null, variantMapped = null, variantFellBack = false;
+  var variantSortMode = 'price-asc';
+  var variantHideDigital = false;
+  function bindVariantToolbar(list) {
+    var sel = list ? list.querySelector('#detailSort') : null;
+    if (sel) sel.addEventListener('change', function () {
+      variantSortMode = sel.value;
+      renderVariantGrid();
+    });
+    var tog = list ? list.querySelector('#digitalToggle') : null;
+    if (tog) tog.addEventListener('click', function () {
+      variantHideDigital = !variantHideDigital;
+      renderVariantGrid();
+    });
+  }
+  function renderVariantGrid() {
+    var list = $('#tcgList');
+    if (!list || !fetchedVariant) return;
+    var shown = fetchedVariant, hiddenCount = 0;
+    if (variantHideDigital) {
+      shown = fetchedVariant.filter(function (d) { return !isDigitalCard(d); });
+      hiddenCount = fetchedVariant.length - shown.length;
+    }
+    var sorted = sortDetailCards(shown, variantSortMode);
+    var h = sortBarHtml(variantSortMode, digitalToggleHtml(variantHideDigital));
+    if (!sorted.length) {
+      h += '<p class="empty-note">' +
+        (variantHideDigital && hiddenCount
+          ? 'All ' + fetchedVariant.length + ' cards for this variant are digital — show digital cards to see them.'
+          : (variantMapped
+            ? 'No ' + esc(variantMapped.label) + ' cards found for this variant.'
+            : 'No TCG cards found for this variant.')) +
+        '</p>';
+    } else {
+      h += cardGridHtml(sorted, e.dex);
+      h += '<p class="view-sub" style="margin-top:10px">' + sorted.length + ' cards' +
+        (variantMapped ? ' · only showing ' + esc(variantMapped.label) + ' cards' : '') +
+        (hiddenCount ? ' · ' + hiddenCount + ' digital hidden' : '') +
+        (variantFellBack ? ' · no form-specific cards found — showing all ' + esc(e.pokemon) + ' cards' : '') +
+        ' · tap a card image for its finishes · prices: TCGplayer market USD, Cardmarket avg EUR.</p>';
+    }
+    list.innerHTML = h;
+    bindVariantToolbar(list);
+    bindCardGrid(list, e.dex, sorted);
+  }
+  detailRefresh = renderVariantGrid;
   fetchVariantCards(e).then(function (res) {
     var list = $('#tcgList');
     if (!list) return;
-    if (!res.cards.length) {
-      list.innerHTML = '<p class="empty-note">No TCG cards found for this variant.</p>';
-      return;
-    }
-    var h = cardGridHtml(res.cards, e.dex);
-    if (res.fellBack) h += '<p class="view-sub" style="margin-top:10px">No form-specific cards found — showing all ' + esc(e.pokemon) + ' cards.</p>';
-    else h += '<p class="view-sub" style="margin-top:10px">' + res.cards.length + ' cards · tap a card image for its finishes · prices: TCGplayer market USD, Cardmarket avg EUR.</p>';
-    list.innerHTML = h;
-    bindCardGrid(list, e.dex, res.cards);
+    fetchedVariant = res.cards;
+    variantMapped = res.mapped || null;
+    variantFellBack = !!res.fellBack;
+    renderVariantGrid();
   }).catch(function (err) {
     var list = $('#tcgList');
     if (list) list.innerHTML = '<p class="error-note">Could not load cards from TCGdex (' + esc(err.message) + '). Check your connection and try again.</p>';
@@ -1624,19 +1757,115 @@ function sortDetailCards(cards, mode) {
   });
   return arr;
 }
-function sortBarHtml(mode) {
+function sortBarHtml(mode, extraHtml) {
   return '<div class="detail-sort"><label for="detailSort">Sort</label>' +
     '<select id="detailSort">' +
     '<option value="price-asc"' + (mode === 'price-asc' ? ' selected' : '') + '>Cheapest to Most Expensive</option>' +
     '<option value="price-desc"' + (mode === 'price-desc' ? ' selected' : '') + '>Most Expensive to Cheapest</option>' +
     '<option value="date-asc"' + (mode === 'date-asc' ? ' selected' : '') + '>Oldest to Newest</option>' +
     '<option value="date-desc"' + (mode === 'date-desc' ? ' selected' : '') + '>Newest to Oldest</option>' +
-    '</select></div>';
+    '</select>' + (extraHtml || '') + '</div>';
 }
-function openDetail(dex) {
+/* v12: the Hide digital toggle in the variant toolbar. Label shows the
+   action (what tapping does), the active class shows the state. */
+function digitalToggleHtml(hideDigital) {
+  return '<button id="digitalToggle" class="chip' + (hideDigital ? ' active' : '') + '" aria-pressed="' + hideDigital + '">' +
+    (hideDigital ? 'Show digital' : 'Hide digital') + '</button>';
+}
+/* v12: system back button. The app is a single-page app: opening a
+   detail, card, finish picker, scanner or drawer never pushed a
+   history entry, so Android's back button exited the app from any
+   overlay instead of going back one view. Every overlay now pushes one
+   history entry; the popstate handler closes the topmost overlay (or
+   restores the view beneath it). In-app back and close buttons go
+   through navBack, which consumes the history entry so the stack stays
+   in sync. Guarded throughout: the test harness has no history object.
+   Layer kinds: detail {dex} | variant {entryId, fromDex} | card |
+   finish | scan | drawer. */
+var navStack = [];
+var navIgnoringPop = false;
+function navHasHistory() {
+  return (typeof history !== 'undefined') && history &&
+    typeof history.pushState === 'function' && typeof history.back === 'function';
+}
+function navPush(layer) {
+  navStack.push(layer);
+  if (navHasHistory()) { try { history.pushState({ nav: true }, ''); } catch (e) {} }
+}
+function navBack(fallback) {
+  if (navStack.length) {
+    if (navHasHistory()) { try { history.back(); return; } catch (e) {} }
+    navCloseTop();
+    return;
+  }
+  if (typeof fallback === 'function') fallback();
+}
+function navCloseTop() {
+  if (!navStack.length) return false;
+  navCloseLayer(navStack.pop());
+  return true;
+}
+function navCloseLayer(layer) {
+  if (!layer) return;
+  if (layer.kind === 'card') { closeCardDetail(); return; }
+  if (layer.kind === 'finish') { closeFinishPicker(); return; }
+  if (layer.kind === 'scan') { closeScanner(); return; }
+  if (layer.kind === 'drawer') { closeDrawer(); return; }
+  if (layer.kind === 'variant') {
+    // Back one slide: the species detail this variant came from, or
+    // home when the variant was opened from a list.
+    if (layer.fromDex) { openDetail(layer.fromDex, { push: false }); return; }
+    closeDetail();
+    return;
+  }
+  closeDetail();
+}
+function navDiscard(n) {
+  // Drop n history entries we pushed, for a programmatic close that
+  // already closed the UI. One popstate fires; ignore it.
+  if (!n || !navHasHistory()) return;
+  navIgnoringPop = true;
+  try { history.go(-n); } catch (e) { navIgnoringPop = false; }
+}
+function navCloseKind(kind) {
+  // Synchronously close the topmost layer of this kind (a programmatic
+  // close that is immediately followed by another action, e.g. a drawer
+  // nav tap) and discard its history entry.
+  var idx = -1;
+  for (var i = navStack.length - 1; i >= 0; i--) { if (navStack[i].kind === kind) { idx = i; break; } }
+  if (idx === -1) {
+    // No history layer for it (opened before this version, or the stack
+    // is empty): just close that UI directly.
+    if (kind === 'drawer') closeDrawer();
+    else if (kind === 'scan') closeScanner();
+    else if (kind === 'card') closeCardDetail();
+    else if (kind === 'finish') closeFinishPicker();
+    else closeDetail();
+    return;
+  }
+  var layer = navStack[idx];
+  navStack.splice(idx, 1);
+  navCloseLayer(layer);
+  navDiscard(1);
+}
+function navCloseAll() {
+  var n = navStack.length;
+  navStack = [];
+  closeDetail(); closeCardDetail(); closeFinishPicker(); closeScanner(); closeDrawer();
+  navDiscard(n);
+}
+function navPopstate() {
+  if (navIgnoringPop) { navIgnoringPop = false; return; }
+  navCloseTop();
+}
+function openDetail(dex, opts) {
   var s = null;
   SPECIES.forEach(function (x) { if (x.id === dex) s = x; });
   if (!s) return;
+  // v12: push a history layer (unless restoring after a variant back,
+  // which reuses the layer already on the stack).
+  if (!opts || opts.push !== false) navPush({ kind: 'detail', dex: dex });
+  detailOpenDex = dex;
   var modal = $('#detailModal'), body = $('#detailBody');
   modal.classList.remove('hidden');
   document.body.style.overflow = 'hidden';
@@ -1664,7 +1893,7 @@ function openDetail(dex) {
   bindToggles(body);
   bindRowClicks(body);
   var back = $('#detailBack');
-  if (back) back.addEventListener('click', closeDetail);
+  if (back) back.addEventListener('click', function () { navBack(closeDetail); });
   var fav = $('#detailFav');
   if (fav) fav.addEventListener('click', function () {
     var f2 = getFavs();
@@ -1735,6 +1964,7 @@ function openDetail(dex) {
 }
 function closeDetail() {
   detailRefresh = null;
+  detailOpenDex = null;
   $('#detailModal').classList.add('hidden');
   document.body.style.overflow = '';
   render();
@@ -1742,6 +1972,7 @@ function closeDetail() {
 
 /* ---------- finish picker ---------- */
 function openFinishPicker(d, entry, dex) {
+  navPush({ kind: 'finish' });
   var modal = $('#finishModal'), body = $('#finishBody');
   modal.classList.remove('hidden');
   document.body.style.overflow = 'hidden';
@@ -1806,6 +2037,7 @@ function closeFinishPicker() {
    the 1 MB masks JSON finished loading stayed mask-less forever. */
 var cardDetailOpen = null;
 function openCardDetail(d, entry, dex) {
+  navPush({ kind: 'card' });
   var modal = $('#cardModal'), body = $('#cardBody');
   if (!modal || !body) return;
   modal.classList.remove('hidden');
@@ -1907,7 +2139,7 @@ function renderCardDetail(d, entry, dex, finishKey) {
   html += '</div>';
   body.innerHTML = html;
   var back = $('#cardBack');
-  if (back) back.addEventListener('click', closeCardDetail);
+  if (back) back.addEventListener('click', function () { navBack(closeCardDetail); });
   var share = $('#cardShare');
   if (share) share.addEventListener('click', function () {
     var txt = d.name + ' — ' + ((d.set && d.set.name) || '') + ' · ' + (f ? f.label : '') + ' · ' +
@@ -1954,6 +2186,7 @@ function copyText(txt) {
 /* ---------- card scanner ---------- */
 var scanStream = null;
 function openScanner() {
+  navPush({ kind: 'scan' });
   $('#scanModal').classList.remove('hidden');
   document.body.style.overflow = 'hidden';
   $('#scanResults').innerHTML = '';
@@ -2170,6 +2403,11 @@ function renderCardSearch(view, q) {
 
 /* ---------- drawer / theme / backup ---------- */
 function openDrawer() {
+  // v12: re-tapping the menu button while the drawer is open must not
+  // stack a second history layer for the same drawer.
+  var dr = $('#drawer');
+  if (dr && dr.classList && dr.classList.contains && dr.classList.contains('open')) return;
+  navPush({ kind: 'drawer' });
   renderDrawer();
   $('#drawer').classList.add('open');
   $('#backdrop').classList.remove('hidden');
@@ -2232,20 +2470,27 @@ function init() {
   $('#menuBtn').addEventListener('click', openDrawer);
   $('#filtersBtn').addEventListener('click', openDrawer);
   $('#scanBtn').addEventListener('click', openScanner);
-  $('#drawerClose').addEventListener('click', closeDrawer);
-  $('#backdrop').addEventListener('click', closeDrawer);
-  $('#detailClose').addEventListener('click', closeDetail);
-  $('#detailModal').addEventListener('click', function (ev) { if (ev.target === this) closeDetail(); });
-  $('#finishClose').addEventListener('click', closeFinishPicker);
-  $('#finishModal').addEventListener('click', function (ev) { if (ev.target === this) closeFinishPicker(); });
-  $('#scanClose').addEventListener('click', closeScanner);
-  $('#scanModal').addEventListener('click', function (ev) { if (ev.target === this) closeScanner(); });
-  $('#cardClose').addEventListener('click', closeCardDetail);
-  $('#cardModal').addEventListener('click', function (ev) { if (ev.target === this) closeCardDetail(); });
+  $('#drawerClose').addEventListener('click', function () { navBack(closeDrawer); });
+  $('#backdrop').addEventListener('click', function () { navBack(closeDrawer); });
+  // v12: every modal close path goes through navBack (consumes the
+  // history entry; popstate does the closing) so the back stack stays
+  // in sync. Escape closes everything and rewinds the whole stack.
+  $('#detailClose').addEventListener('click', function () { navBack(closeDetail); });
+  $('#detailModal').addEventListener('click', function (ev) { if (ev.target === this) navBack(closeDetail); });
+  $('#finishClose').addEventListener('click', function () { navBack(closeFinishPicker); });
+  $('#finishModal').addEventListener('click', function (ev) { if (ev.target === this) navBack(closeFinishPicker); });
+  $('#scanClose').addEventListener('click', function () { navBack(closeScanner); });
+  $('#scanModal').addEventListener('click', function (ev) { if (ev.target === this) navBack(closeScanner); });
+  $('#cardClose').addEventListener('click', function () { navBack(closeCardDetail); });
+  $('#cardModal').addEventListener('click', function (ev) { if (ev.target === this) navBack(closeCardDetail); });
   document.querySelectorAll('#bottomNav .bnav-btn').forEach(function (b) {
     b.addEventListener('click', function () { goNav(b.getAttribute('data-nav')); });
   });
-  document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { closeDetail(); closeFinishPicker(); closeScanner(); closeDrawer(); closeCardDetail(); } });
+  document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') navCloseAll(); });
+  // v12: Android / system back button.
+  if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('popstate', navPopstate);
+  // v12: TCG Pocket set list for the Hide digital toggle.
+  loadTcgpSets();
   $('#search').addEventListener('input', function (ev) {
     query = ev.target.value;
     if (currentView.kind !== 'home') currentView = { kind: 'home' };
@@ -2271,7 +2516,7 @@ function init() {
   });
   $('#scanSearchBtn').addEventListener('click', function () { scanSearch($('#scanName').value); });
   $('#scanName').addEventListener('keydown', function (ev) { if (ev.key === 'Enter') scanSearch(ev.target.value); });
-  $('#exportBtn').addEventListener('click', function () { closeDrawer(); exportBackup(); });
+  $('#exportBtn').addEventListener('click', function () { navCloseKind('drawer'); exportBackup(); });
   $('#importBtn').addEventListener('click', function () { $('#importFile').click(); });
   $('#importFile').addEventListener('change', function (ev) {
     if (ev.target.files && ev.target.files[0]) importBackup(ev.target.files[0]);

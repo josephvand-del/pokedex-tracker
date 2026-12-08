@@ -201,6 +201,8 @@ input { font-family: inherit; }
   color: var(--text); background: var(--surface); border: 1px solid var(--border);
   border-radius: 10px;
 }
+/* v12: the Hide digital toggle sits in the sort row — keep it compact. */
+.detail-sort #digitalToggle { flex-shrink: 0; }
 .detail-head { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; }
 .detail-head img { width: 96px; height: 96px; image-rendering: pixelated; }
 .detail-head h2 { margin: 0; font-size: 22px; }

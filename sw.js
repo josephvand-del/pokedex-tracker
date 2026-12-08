@@ -1,6 +1,5 @@
-/* Pokedex Tracker v11 service worker */
-/* Redeploy trigger: force Pages rebuild for v11 (2026-12-07) */
-var CACHE = 'pokedex-tracker-v11';
+/* Pokedex Tracker v12 service worker */
+var CACHE = 'pokedex-tracker-v12';
 var SHELL = [
   './',
   'index.html',
